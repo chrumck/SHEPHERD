@@ -59,5 +59,32 @@ namespace SHEPHERD.Tests
             var w = Measure();
             Assert.True(w.StatusFrames >= w.Seconds / 2, w.StatusFrames + " status frames in " + w.Seconds + " s");
         }
+
+        // A stand-down throttles for 30 s at Update10, where an unthrottled turn would redraw each panel every second.
+        [Fact]
+        public void WhileThrottledEachPanelRedrawsAboutEveryFiveSeconds()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nstartupSeconds=0\n");
+            var panels = new[] { h.AddPanel("Status [SHEPHERD]"), h.AddPanel("Debug [SHEPHERD-DEBUG]"), h.AddPanel("Log [SHEPHERD-LOG]") };
+            h.Tick(600);
+            h.Command("GracefulShutDown::-1");
+            int Frames() => panels[0].Count + panels[1].Count + panels[2].Count;
+            var before = Frames();
+            var seconds = 0.0;
+            while (seconds < 25.0)
+            {
+                var f = h.Frequency;
+                Assert.True((f & UpdateFrequency.Update10) != 0, "stand-down wakes at Update10");
+                seconds += 10 / 60.0;
+                h.Tick();
+            }
+            var throttled = Frames() - before;
+            Assert.True(throttled >= 3 && throttled <= 25 / 5.0 * 3 + 3, throttled + " frames in 25 s throttled");
+
+            h.Tick(2000);
+            before = Frames();
+            for (var i = 0; i < 60; i++) h.Tick();
+            Assert.True(Frames() - before >= 6, "redraws resume once the stand-down ends");
+        }
     }
 }

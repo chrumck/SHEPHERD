@@ -256,8 +256,9 @@ Several SHEPHERD PBs within each other's reach elect one leader; the rest stand 
 
 1. Once running, SHEPHERD redraws one screen at a time, taking turns: status, `-DEBUG`, `-LOG`, then each levels and
    each stock screen. A turn takes about 1 s of game time (since v1.0.49; one screen per run before), so each screen
-   redraws about once a second, slower under lag. It skips the redraw on a run that does a transfer or another heavy
-   call, and during a spike hold (up to ~10 s). At its slowest wake rate a run comes every ~1.7 s, so a full turn
+   redraws about once a second, slower under lag. While SHEPHERD holds back (a sim dip or park, a back-off after a
+   slow run, a stand-down) a turn takes about 5 s instead (since v1.0.55). It skips the redraw on a run that does a
+   transfer or another heavy call, and during a spike hold (up to ~10 s). At its slowest wake rate a run comes every ~1.7 s, so a full turn
    then takes about 1.7 s × the number of screens.
 2. After a start (a compile, a server restart, or the grid loading at its owner's login), the first runs are slow and
    spike holds are common. Until every screen has drawn once, a run with time to spare draws several. Until the first

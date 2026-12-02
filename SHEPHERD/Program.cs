@@ -31,7 +31,7 @@ namespace IngameScript
         // so a script update never resets them.
         #endregion
 
-        const string ScriptVersion = "1.0.53";
+        const string ScriptVersion = "1.0.57";
 
         // Each item examined and each source finished draws it down, so one Step() is bounded whatever the grid size.
         // Higher shortens the idle full-scan cycle but pushes on both the peak and the average bar.
@@ -52,6 +52,7 @@ namespace IngameScript
         const double BackoffLogQuietSeconds = 60.0;
         const double StartupLogSeconds = 180.0;    // how long after a start every run over the peak bar is logged
         const double RunGapLogSeconds = 5.0;       // 3x the slowest cadence's gap
+        const double LateFirstRunSeconds = 1.0;
         // First calls compile for tens of ms each and spike pacing allows only two long runs per window, so a start's
         // packed run takes steps up to this to fit several cold calls in one run.
         const double PackMs = 150.0;
@@ -74,6 +75,9 @@ namespace IngameScript
         // Each panel redraws about this often, whatever the wake rate: at Update1 every cheap run drew one, ~50 writes a
         // second, and a panel write sometimes stalls its run for ms of engine time no script check can foresee.
         const double PanelSeconds = 1.0;
+        // While throttled the limiter charges each run ÷ sim, and a stalled panel write is the run it most often
+        // charges over the bar, so fewer writes then means fewer offenses.
+        const double ThrottledPanelSeconds = 5.0;
 
         // Across connectors because a PB manages its docked grids too; a receiver narrows that to the PBs that would
         // manage the same blocks (StandingBy).
@@ -217,7 +221,8 @@ namespace IngameScript
         int lastSpikes;            // last-seen Pacer.Spikes → a run over the spike bar
         double lastBackoffSec = -BackoffLogQuietSeconds;
         DateTime lastRunWallClock = DateTime.UtcNow; // wall-clock of the previous run → the sim-speed estimate's denominator
-        readonly DateTime startedAt = DateTime.UtcNow;
+        DateTime startedAt = DateTime.UtcNow;   // the compile, then the first run (Tick)
+        bool ran;
         DateTime runStart;
         bool starting;             // this run is within startupSeconds of the start
         bool panelsDrawn;          // every panel of a finished scan has drawn once
@@ -388,6 +393,16 @@ namespace IngameScript
             var dt = Runtime.TimeSinceLastRun.TotalSeconds; // game time: under lag it under-runs the wall clock
             var now = DateTime.UtcNow;                      // by the sim ratio the limiter divides each run's ms by
             runStart = now;
+            // A PB compiled while switched off first runs once switched on, and the limiter's allowance starts at that
+            // run, so the startup window must too. The first run's elapsed time spans that wait, which is no uptime.
+            if (!ran)
+            {
+                ran = true;
+                dt = 0.0;
+                var late = (now - startedAt).TotalSeconds;
+                if (late > LateFirstRunSeconds) Log("first run " + late.ToString("0") + " s after compile");
+                startedAt = now;
+            }
             starting = (now - startedAt).TotalSeconds < settings[Startup];
             var wall = (now - lastRunWallClock).TotalSeconds;
             lastRunWallClock = now;
@@ -450,7 +465,7 @@ namespace IngameScript
             {
                 Echo(echoText);
                 // A millisecond of slack, so a wake rate that matches the interval exactly never skips on rounding.
-                if (gameSeconds - lastRenderSec >= PanelSeconds / PanelCount() - 0.001 || starting && !panelsDrawn)
+                if (gameSeconds - lastRenderSec >= (pacer.Throttled ? ThrottledPanelSeconds : PanelSeconds) / PanelCount() - 0.001 || starting && !panelsDrawn)
                 {
                     lastRenderSec = gameSeconds;
                     var first = renderCursor;

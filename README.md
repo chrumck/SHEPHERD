@@ -132,13 +132,14 @@ makes a status light instead (item 6), as many as you like.
    events (started, learned a recipe, stood down, bad config line). A few diagnostics are log-only, such as
    a category with no container (the status panel already shows `──no route──`), and `no run for 12.3 s (wall
    12.5 s)` when the server left the block unrun for over 5 s of game time (after a restart or a login, until the owner
-   has finished loading in, or while the owner's grids were frozen offline).
+   has finished loading in, or while the owner's grids were frozen offline), and `first run 300 s after compile` when
+   the block was switched on only after its script was loaded.
    `slow (othr sort+status 2.104ms 1834i sim 0.98) +33s`, or `throttling U10 (…)` once it backs off, is a run over
    `peakMs`: the `[SHEPHERD-DEBUG]` row it counts in, what that run did (its job — `sort`, `bottle`, `craft`,
    `ledger`, `fetch`, `scan`, `build`, `plan`, `learn`, `probe`, `scope`, `standby` or a command — the panel it drew,
    `beat` for the heartbeat to other SHEPHERD blocks, `none` for nothing), its time, how many of the block's
-   instructions it used, the sim speed SHEPHERD last measured, and the seconds since the start.
-   `warmed up +14s` marks the end of a start's slow first runs, the seconds since the start. Leave the grid loaded
+   instructions it used, the sim speed SHEPHERD last measured, and the seconds since the start — its first run after
+   a compile. `warmed up +14s` marks the end of a start's slow first runs, the seconds since the start. Leave the grid loaded
    until it appears: logging off earlier freezes the rest of them until you are back, when they draw limiter warnings.
 3. **`[SHEPHERD-DEBUG]` — run times.** Peak and rolling-average run time against the server's limits,
    estimated sim speed, block counts and a per-tick-kind table — where you check server-legality.
@@ -210,7 +211,7 @@ back. Keys are case-sensitive. An edit applies by itself within seconds of closi
 | `backoffSim` | `1` | 0–1 | The `peakMs` back-off applies only below this sim speed. `1` = always, `0` = never. |
 | `spikeMs` | `8` | 0.001–1000 | A run longer than this is a spike, its time divided by sim speed. At any sim speed, a second spike within `spikeWindowSeconds` pauses SHEPHERD's heavy work and screens until the first is that old. |
 | `spikeWindowSeconds` | `10.5` | ≥ 0 | That window, in real seconds. `0` = no pause. |
-| `startupSeconds` | `45` | ≥ 0 | For this long after a start (real seconds), SHEPHERD bundles its slow first steps into fewer runs and skips the `peakMs` back-off and the `parkSim` park. Keep it inside your server's startup allowance. `0` = off. |
+| `startupSeconds` | `45` | ≥ 0 | For this long after a start's first run (real seconds), SHEPHERD bundles its slow first steps into fewer runs and skips the `peakMs` back-off and the `parkSim` park. Keep it inside your server's startup allowance. `0` = off. |
 | `statusWrapChars` | `40` | 0–1000 | Status-panel messages longer than this break onto indented lines, so a font sized to fill the panel with its bars doesn't cut them off. `0` = never break. |
 
 **Machines.** A machine below its target pulls fuel or ore ahead of storage, refilled once it has burnt a
@@ -229,7 +230,7 @@ each run's time divided by sim speed as the limiter does. **Raising `peakMs` or 
 SHEPHERD run into the limiter's punishment** — change them only for a server with different limits or a test world.
 A script's first runs after a start (a compile, a server restart, your grids loading) are always far over any
 per-run limit; the limiter forgives them for about a minute after a block's first run, so SHEPHERD gets them done
-in that time (`startupSeconds`, 45 s by default; a longer setting risks running past the allowance). Destiny also punishes three runs over 10 ms within 10 s at any sim speed, so SHEPHERD lets at most
+in that time, counted from its own first run, so loading the script into a switched-off block and switching it on later is safe (`startupSeconds`, 45 s by default; a longer setting risks running past the allowance). Destiny also punishes three runs over 10 ms within 10 s at any sim speed, so SHEPHERD lets at most
 two runs over `spikeMs` into any `spikeWindowSeconds`; raise `spikeMs` or shorten `spikeWindowSeconds` with the
 same care.
 A `spikeGraceSeconds` line left by v1.0.3–v1.0.4 or a `spikeHoldSeconds` line left by v1.0.2–v1.0.10 now logs
@@ -315,6 +316,8 @@ A trailing `A` lets SHEPHERD make the difference. Crafting needs an assembler ta
 2. Ingots are refined, never disassembled (`500LA` on an ingot acts as `500L`). Ore can't be made. `AllA`
    is invalid.
 3. **Assembling adds to queues and never takes away your units** — SHEPHERD never clears or reorders queues.
+   Units it adds join the item's last queue entry rather than starting a new one, so the queue stays short and
+   the `Coop`s, which take work only from the first entry, get batches big enough to share.
    When a shortfall gets covered another way (a docked ship unloads, you top up by hand), it takes back as many
    units as it queued itself once two cycles in a row show them unneeded: from the newest entry of that item
    (even one you queued later, so your own total stays the same), never the unit being built. It forgets which crafting units were its own when the programmable block recompiles,

@@ -45,6 +45,7 @@ namespace IngameScript
         bool homeHasMain;
         readonly List<QueueClaim> claims = new List<QueueClaim>();
         readonly List<QueueEntry> queueScratch = new List<QueueEntry>();
+        int lastEntry;              // set by Queued: the blueprint's last queue entry, -1 for none
 
         // Units SHEPHERD queued on one assembler per blueprint, so a trim only takes back its own work. Building and a
         // Coop's batch take from the queue's front, so a drop in the blueprint's units uses up the units Ahead first;
@@ -120,12 +121,16 @@ namespace IngameScript
 
         static bool IsHomeCoop(IMarkedAssembler a) => a.Construct == 0 && a.Mark == AssemblerMark.Coop && a.CanCooperate;
 
-        // Counted before the append, so the new units are known to sit behind everything already queued.
+        // Counted before the append, so the new units are known to sit behind everything already queued. They join
+        // the blueprint's last entry: a Coop takes batches only from its Main's first entry and leaves that entry's
+        // last unit, so a queue of small entries builds on the Main alone, and entries past the session's queue
+        // length are dropped. Units added there still sit behind all of the blueprint's earlier ones, and a trim takes
+        // from that same entry.
         public void Append(IAssemblerState a, string key, string blueprint, double units, bool dry)
         {
             double removable;
             var before = Queued(a, blueprint, out removable);
-            a.Append(blueprint, units, dry);
+            a.Append(blueprint, units, lastEntry, dry);
             var c = Find(a.Id, blueprint);
             if (dry) return;
             if (c == null) claims.Push(c = new QueueClaim { Id = a.Id, Key = key, Blueprint = blueprint, Ahead = before, Last = before });
@@ -206,11 +211,13 @@ namespace IngameScript
             a.QueueInto(queueScratch);
             var total = 0.0;
             removable = 0;
+            lastEntry = -1;
             for (var i = 0; i < queueScratch.Count; i++)
             {
                 if (queueScratch[i].Blueprint != blueprint) continue;
                 total += queueScratch[i].Amount;
                 removable = queueScratch[i].Amount - (i == 0 ? 1 : 0);
+                lastEntry = i;
             }
             return total;
         }

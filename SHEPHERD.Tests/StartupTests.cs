@@ -66,6 +66,43 @@ namespace SHEPHERD.Tests
             Assert.Matches(@"throttling U\d+ \(\w+ " + Did + @" 1\.600ms \d+i sim \d\.\d\d\) \+\d+s$", LastLogged(h, log, "throttling").TrimEnd());
         }
 
+        // A PB compiled while switched off first runs once switched on; its startup window starts there, as the
+        // limiter's allowance does.
+        [Fact]
+        public void TheStartupWindowStartsAtTheFirstRunNotTheCompile()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nstartupSeconds=1\n");
+            var log = h.AddPanel("Log [SHEPHERD-LOG]");
+            System.Threading.Thread.Sleep(1300);
+            h.Tick(5);
+            h.RunMs = 1.6;
+            h.Tick();
+            h.RunMs = 0.05;
+            Assert.Matches(@"slow \(\w+ " + Did + @" 1\.600ms \d+i sim \d\.\d\d\) \+0s$", LastLogged(h, log, "slow (").TrimEnd());
+            Assert.Contains(log, frame => frame.Contains("first run 1 s after compile"));
+        }
+
+        // The first run's elapsed time spans any time switched off; counted, it showed as uptime at Update1.
+        [Fact]
+        public void TimeBeforeTheFirstRunIsNoUptime()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            var debug = h.AddPanel("Debug [SHEPHERD-DEBUG]");
+            h.Pause(237);
+            h.TickUntil(() => debug.Count > 0);
+            var uptime = System.Text.RegularExpressions.Regex.Match(debug[debug.Count - 1], @"uptime (\S+)").Groups[1].Value;
+            Assert.DoesNotContain("m", uptime);
+        }
+
+        [Fact]
+        public void AnOnTimeFirstRunLogsNoDelay()
+        {
+            List<string> log;
+            var h = Base(out log);
+            h.Tick(60);
+            Assert.DoesNotContain(log, frame => frame.Contains("first run"));
+        }
+
         [Fact]
         public void ASpikeLineCarriesItsTimeSinceStart()
         {

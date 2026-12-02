@@ -256,10 +256,11 @@ namespace IngameScript
         }
 
         // No try/catch: the planner only appends CanUse-verified blueprints, so a throw here is a genuine fault
-        // the scheduler's crash breaker should surface, not swallow.
-        public void Append(string blueprint, double amount, bool dry)
+        // the scheduler's crash breaker should surface, not swallow. The game adds the units to the entry at `at`
+        // when it holds the same blueprint; -1 appends, merging only with a matching last entry.
+        public void Append(string blueprint, double amount, int at, bool dry)
         {
-            if (!dry) assembler.AddQueueItem(MyDefinitionId.Parse(BlueprintPrefix + blueprint), amount);
+            if (!dry) assembler.InsertQueueItem(at, MyDefinitionId.Parse(BlueprintPrefix + blueprint), amount);
         }
 
         public void ClearQueue(bool dry)

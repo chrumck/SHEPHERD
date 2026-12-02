@@ -174,7 +174,7 @@ namespace IngameScript
         void QueueInto(List<QueueEntry> into);
         void OutputInto(Dictionary<string, double> into);
         bool CanUse(string blueprint);
-        void Append(string blueprint, double amount, bool dry);
+        void Append(string blueprint, double amount, int at, bool dry);
         double Trim(string blueprint, double amount, bool dry);
         void SetDisassembling(bool on, bool dry);
         void ClearQueue(bool dry);

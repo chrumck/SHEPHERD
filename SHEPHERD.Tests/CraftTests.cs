@@ -70,10 +70,10 @@ namespace SHEPHERD.Tests
 
             public int DryCalls;
 
-            public void Append(string blueprint, double amount, bool dry)
+            public void Append(string blueprint, double amount, int at, bool dry)
             {
                 if (dry) { DryCalls++; return; }
-                Queue.Add(new QueueEntry { Blueprint = blueprint, Amount = amount });
+                GameQueue.Insert(Queue, blueprint, amount, at);
                 Mutations.Add("append " + blueprint + " " + amount);
             }
 
@@ -1241,11 +1241,46 @@ namespace SHEPHERD.Tests
             var main = new Assembler(1).Enqueue(PlateBp, 50);
             var rig = new Rig().Quota(Plate, "100A").Snapshot(main);
             rig.Recount(0).Plan();
-            rig.Execute();                                   // SHEPHERD's 50, behind the player's 50
-            main.Queue[0] = new QueueEntry { Blueprint = PlateBp, Amount = 10 };     // 40 of the player's built
+            rig.Execute();                                   // SHEPHERD's 50 join the player's entry, behind its 50
+            Assert.Equal(new[] { new QueueEntry { Blueprint = PlateBp, Amount = 100 } }, main.Queue);
+            main.Queue[0] = new QueueEntry { Blueprint = PlateBp, Amount = 60 };     // 40 of the player's built
             rig.Recount(100).Plan();
             rig.Recount(100).Plan();
             Assert.Equal(50, TrimOf(rig.Planner).Amount);
+        }
+
+        [Fact]
+        public void ARefillJoinsTheBlueprintsLastEntryBehindOtherItems()
+        {
+            var main = new Assembler(1);
+            var rig = new Rig().Quota(Plate, "100A").Snapshot(main);
+            rig.Recount(90).Plan();
+            rig.Execute();
+            main.Enqueue(MissileBp, 3);                      // the player's order, queued after SHEPHERD's 10
+            rig.Recount(80).Plan();
+            rig.Execute();
+            rig.Recount(75).Plan();
+            rig.Execute();
+            Assert.Equal(new[]
+            {
+                new QueueEntry { Blueprint = PlateBp, Amount = 25 },
+                new QueueEntry { Blueprint = MissileBp, Amount = 3 },
+            }, main.Queue);
+        }
+
+        [Fact]
+        public void TheRefillMergedIntoAPlayersEntryIsTrimmedButThePlayersUnitsAreNot()
+        {
+            var main = new Assembler(1).Enqueue(PlateBp, 20).Enqueue(MissileBp, 5);
+            var rig = new Rig().Quota(Plate, "100A").Snapshot(main);
+            rig.Recount(10).Plan();
+            rig.Execute();
+            Assert.Equal(new QueueEntry { Blueprint = PlateBp, Amount = 90 }, main.Queue[0]);
+            rig.Recount(100).Plan();
+            rig.Recount(100).Plan();
+            Assert.Equal(70, TrimOf(rig.Planner).Amount);
+            rig.Execute();
+            Assert.Equal(new QueueEntry { Blueprint = PlateBp, Amount = 20 }, main.Queue[0]);
         }
 
         [Fact]

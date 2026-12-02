@@ -68,7 +68,7 @@ namespace SHEPHERD.Tests
             public void OutputInto(Dictionary<string, double> into) => into.Clear();
 
             public bool CanUse(string blueprint) => true;
-            public void Append(string blueprint, double amount, bool dry) { if (!dry) queue.Add(new QueueEntry { Blueprint = blueprint, Amount = amount }); }
+            public void Append(string blueprint, double amount, int at, bool dry) { if (!dry) GameQueue.Insert(queue, blueprint, amount, at); }
             public double Trim(string blueprint, double amount, bool dry) => 0;
             public void SetDisassembling(bool on, bool dry) { if (!dry) IsDisassembling = on; }
             public void ClearQueue(bool dry) { }

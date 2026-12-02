@@ -45,7 +45,7 @@ namespace SHEPHERD.Tests
                 foreach (var pair in Output) into[pair.Key] = pair.Value;
             }
 
-            public void Append(string blueprint, double amount, bool dry) { if (!dry) Queue.Add(new QueueEntry { Blueprint = blueprint, Amount = amount }); }
+            public void Append(string blueprint, double amount, int at, bool dry) { if (!dry) GameQueue.Insert(Queue, blueprint, amount, at); }
             public double Trim(string blueprint, double amount, bool dry) => 0;
             public void SetDisassembling(bool on, bool dry) { if (!dry) IsDisassembling = on; }
             public void ClearQueue(bool dry) { }
