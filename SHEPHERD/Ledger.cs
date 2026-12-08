@@ -3,9 +3,9 @@ using System.Collections.Generic;
 
 namespace IngameScript
 {
-    public class ProductionLedger
+    public partial class ProductionLedger
     {
-        class Entry
+        public class Entry
         {
             public double Stock, Caught, Incoming, Outgoing, Protected, ProductionFloor, ProductionCap, Retained;
             public bool Disassemble, HasAll;
@@ -19,22 +19,14 @@ namespace IngameScript
 
         readonly Dictionary<string, Entry> items = new Dictionary<string, Entry>();
         readonly Stack<Entry> spare = new Stack<Entry>();
+        // Stands in for a key the ledger never saw, all zero, so a read needs no lookup of its own; nothing writes it.
+        readonly Entry none = new Entry();
 
         public void Begin()
         {
             foreach (var e in items.Values) spare.Push(e);
             items.Empty();
         }
-
-        public void AddStock(string key, double amount) => At(key).Stock += amount;
-
-        public void AddCaught(string key, double amount) => At(key).Caught += amount;
-
-        public void AddIncoming(string key, double amount) => At(key).Incoming += amount;
-
-        public void AddOutgoing(string key, double amount) => At(key).Outgoing += amount;
-
-        public void AddProtected(string key, double amount) => At(key).Protected += amount;
 
         public void AddQuotas(ReservePool pool)
         {
@@ -51,24 +43,13 @@ namespace IngameScript
             }
         }
 
-        public double AssemblyDeficit(string key)
-        {
-            Entry e;
-            if (!items.Get(key, out e) || IsType(key, "Ingot") || IsType(key, "Ore")) return 0;
-            return Deficit(e);
-        }
+        public double AssemblyDeficit(string key) => IsType(key, "Ingot") || IsType(key, "Ore") ? 0 : Deficit(Of(key));
 
-        public double RefineDeficit(string key)
-        {
-            Entry e;
-            if (!items.Get(key, out e) || !IsType(key, "Ingot")) return 0;
-            return Deficit(e);
-        }
+        public double RefineDeficit(string key) => IsType(key, "Ingot") ? Deficit(Of(key)) : 0;
 
         public double DisassemblySurplus(string key)
         {
-            Entry e;
-            if (!items.Get(key, out e)) return 0;
+            var e = Of(key);
             var s = Surplus(e, key) - e.Outgoing;
             return s > 0 ? s : 0;
         }
@@ -76,8 +57,7 @@ namespace IngameScript
         // Queued work the targets no longer need, as a docked ship's unload or a hand top-off leaves behind.
         public double QueuedExcess(string key, bool disassembly)
         {
-            Entry e;
-            if (!items.Get(key, out e)) return 0;
+            var e = Of(key);
             var need = disassembly ? Surplus(e, key) : Need(e);
             return (disassembly ? e.Outgoing : e.Incoming) - (need > 0 ? need : 0);
         }
@@ -86,34 +66,9 @@ namespace IngameScript
         // keep-quota drain refuses them) can't be moved into a machine.
         public double Available(string key)
         {
-            Entry e;
-            if (!items.Get(key, out e)) return 0;
+            var e = Of(key);
             var a = e.Stock - e.Protected - e.Retained;
             return a > 0 ? a : 0;
-        }
-
-        public double Stock(string key)
-        {
-            Entry e;
-            return items.Get(key, out e) ? e.Stock : 0;
-        }
-
-        public double Caught(string key)
-        {
-            Entry e;
-            return items.Get(key, out e) ? e.Caught : 0;
-        }
-
-        public double Incoming(string key)
-        {
-            Entry e;
-            return items.Get(key, out e) ? e.Incoming : 0;
-        }
-
-        public double Outgoing(string key)
-        {
-            Entry e;
-            return items.Get(key, out e) ? e.Outgoing : 0;
         }
 
         public void CollectKeys(List<string> into)
@@ -122,7 +77,13 @@ namespace IngameScript
             foreach (var key in items.Keys) into.Push(key);
         }
 
-        Entry At(string key)
+        public Entry Of(string key)
+        {
+            Entry e;
+            return items.Get(key, out e) ? e : none;
+        }
+
+        public Entry At(string key)
         {
             Entry e;
             if (items.Get(key, out e)) return e;
@@ -191,15 +152,12 @@ namespace IngameScript
 
     // A reserve container's stacks are tallied into its pool here, so the pool's count costs no read of its own. All
     // reads are local (no conveyor call), so the scheduler treats its ticks as cheap.
-    public class LedgerJob : IStepJob
+    public class LedgerJob : CapYield, IStepJob
     {
         readonly ProductionLedger ledger;
         readonly ProductionFacts facts;
         readonly Dictionary<string, ReservePool> pools;
         readonly int examineBudget;
-        // True once the run passes half the instruction cap: a unit's cost grows with the grid, and the cap aborts
-        // the script outright.
-        public Func<bool> Full = () => false;
         readonly List<QueueEntry> queueScratch = new List<QueueEntry>();
         public readonly List<AssemblerSnapshot> Snapshots = new List<AssemblerSnapshot>();
         List<ISortSource> sources;
@@ -211,11 +169,11 @@ namespace IngameScript
         int assemblerCursor;
         bool done = true;
 
-        public LedgerJob(ProductionLedger ledger, ProductionFacts facts, Dictionary<string, ReservePool> pools, int examineBudgetPerStep)
+        public LedgerJob(ProductionLedger tally, ProductionFacts known, Dictionary<string, ReservePool> reserves, int examineBudgetPerStep)
         {
-            this.ledger = ledger;
-            this.facts = facts;
-            this.pools = pools;
+            ledger = tally;
+            facts = known;
+            pools = reserves;
             examineBudget = examineBudgetPerStep > 0 ? examineBudgetPerStep : int.MaxValue;
         }
 
@@ -244,7 +202,7 @@ namespace IngameScript
             while (sourceCursor < sources.Count)
             {
                 var src = sources[sourceCursor];
-                if (src == null) { NextSource(); continue; }
+                if (src == null) { sourceCursor++; continue; }
 
                 // Re-snapshot each step: the shared buffer belongs to whichever source was walked last tick. A stack
                 // that shifted between ticks miscounts one cycle at worst.
@@ -260,7 +218,8 @@ namespace IngameScript
                     itemCursor++;
                     examined++;
                 }
-                NextSource();
+                sourceCursor++;
+                itemCursor = 0;
                 examined++;         // charge the snapshot itself
                 if (examined >= examineBudget || Full()) return StepResult.Scanned;
             }
@@ -282,24 +241,19 @@ namespace IngameScript
             return StepResult.Done;
         }
 
-        void NextSource()
-        {
-            sourceCursor++;
-            itemCursor = 0;
-        }
-
         void Tally(ISortSource src, int index, LedgerKind kind)
         {
             var key = src.KeyAt(index);
             var amount = src.AmountAt(index);
-            ledger.AddStock(key, amount);
-            if (kind == LedgerKind.CatchAll) ledger.AddCaught(key, amount);
+            var e = ledger.At(key);
+            e.Stock += amount;
+            if (kind == LedgerKind.CatchAll) e.Caught += amount;
             if (kind < LedgerKind.Protected) return;
-            ledger.AddProtected(key, amount);
+            e.Protected += amount;
             if (kind != LedgerKind.Refining) return;
             List<OreYield> outputs;
             if (!facts.TryYields(key, out outputs)) return;
-            foreach (var y in outputs) ledger.AddIncoming(y.Output, amount * y.Ratio);
+            foreach (var y in outputs) ledger.At(y.Output).Incoming += amount * y.Ratio;
         }
 
         // An unknown modded blueprint lands on a phantom key no quota references. A switched-off assembler's assembly
@@ -314,8 +268,8 @@ namespace IngameScript
             {
                 queueAmount += entry.Amount;
                 var key = facts.ItemOf(entry.Blueprint);
-                if (outgoing) ledger.AddOutgoing(key, entry.Amount);
-                else if (assembler.IsOperational) ledger.AddIncoming(key, entry.Amount);
+                if (outgoing) ledger.At(key).Outgoing += entry.Amount;
+                else if (assembler.IsOperational) ledger.At(key).Incoming += entry.Amount;
             }
             Snapshots.Push(new AssemblerSnapshot { State = assembler, QueueEmpty = queueScratch.Count == 0, QueueAmount = queueAmount, Speed = assembler.Speed });
         }

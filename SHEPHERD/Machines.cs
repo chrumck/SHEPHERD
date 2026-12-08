@@ -42,13 +42,10 @@ namespace IngameScript
 
     public static class Roles
     {
-        public static DrainMode DrainModeFor(Role role) =>
-            role == Role.Consumer || role == Role.Processor ? DrainMode.EvictForeign : DrainMode.All;
-
         // A disassembling assembler runs its inventories in reverse: the output holds the items being taken apart
         // (it pulls them itself — never scatter them) and the input holds the produced materials.
         public static DrainMode InputDrainFor(Role role, bool disassembling) =>
-            disassembling ? DrainMode.All : DrainModeFor(role);
+            !disassembling && (role == Role.Consumer || role == Role.Processor) ? DrainMode.EvictForeign : DrainMode.All;
 
         public static DrainMode OutputDrainFor(bool disassembling) =>
             disassembling ? DrainMode.KeepAll : DrainMode.All;
@@ -58,60 +55,49 @@ namespace IngameScript
         public static bool IsOperational(IMyTerminalBlock block) =>
             block.IsFunctional && (block as IMyFunctionalBlock)?.Enabled != false;
 
-        public static bool IsDisassembling(IMyTerminalBlock block)
-        {
-            var assembler = block as IMyAssembler;
-            return assembler != null && assembler.Mode == MyAssemblerMode.Disassembly;
-        }
+        // A script can't read a refinery's recipes. The TDU Deuterium Processor's input admits cobalt and magnesium ore
+        // because it turns them into deuterium ore (400:1, 200:1), never into their ingots.
+        public static bool MakesDeuterium(IMyTerminalBlock block) => block.BlockDefinition.SubtypeName == "DeuteriumProcessor";
+
+        public static bool IsCoMg(string oreKey) => oreKey == "Ore/Cobalt" || oreKey == "Ore/Magnesium";
+
+        public static bool IsDisassembling(IMyTerminalBlock block) =>
+            (block as IMyAssembler)?.Mode == MyAssemblerMode.Disassembly;
 
         // Keyed on ingame interfaces, so a modded machine subtyping a vanilla one needs no setup; an untyped one falls
         // back to Storage. The ice-fed Irrigation System is an IMyGasGenerator.
-        public static Role Of(IMyTerminalBlock block)
-        {
-            if (block is IMyRefinery || block is IMyAssembler) return Role.Processor;
-            if (block is IMyReactor || block is IMyGasGenerator) return Role.Consumer;
-            if (block is IMyShipDrill || block is IMyShipGrinder || block is IMyCollector) return Role.Collector;
-            return Role.Storage;
-        }
+        public static Role Of(IMyTerminalBlock block) =>
+            block is IMyRefinery || block is IMyAssembler ? Role.Processor
+            : block is IMyReactor || block is IMyGasGenerator ? Role.Consumer
+            : block is IMyShipDrill || block is IMyShipGrinder || block is IMyCollector ? Role.Collector
+            : Role.Storage;
 
         // Assemblers return None: they pull their own ingredients.
-        public static FeedKind FeedKindOf(IMyTerminalBlock block)
-        {
-            if (block is IMyReactor) return FeedKind.Reactor;
-            if (block is IMyGasGenerator) return FeedKind.GasGen;
-            if (block is IMyRefinery) return FeedKind.Refinery;
-            return FeedKind.None;
-        }
+        public static FeedKind FeedKindOf(IMyTerminalBlock block) =>
+            block is IMyReactor ? FeedKind.Reactor
+            : block is IMyGasGenerator ? FeedKind.GasGen
+            : block is IMyRefinery ? FeedKind.Refinery
+            : FeedKind.None;
 
         // The block's own constraint picks the fuel within the category, so modded fuels need no table.
-        public static string FeedCategoryFor(FeedKind kind)
-        {
-            if (kind == FeedKind.Reactor) return Categories.Ingots;
-            if (kind == FeedKind.GasGen || kind == FeedKind.Refinery) return Categories.Ores;
-            return null;
-        }
+        public static string FeedCategoryFor(FeedKind kind) =>
+            kind == FeedKind.Reactor ? Categories.Ingots : kind == FeedKind.None ? null : Categories.Ores;
 
         // A fed machine's conveyor auto-pull would refill past the fill target and fight the feed. Write-on-change: a
         // terminal-property set is network-replicated.
         public static void DisableConveyorSystem(IMyTerminalBlock block)
         {
             var reactor = block as IMyReactor;
-            if (reactor != null) { if (reactor.UseConveyorSystem) reactor.UseConveyorSystem = false; return; }
+            if (reactor?.UseConveyorSystem == true) reactor.UseConveyorSystem = false;
             var gen = block as IMyGasGenerator;
-            if (gen != null) { if (gen.UseConveyorSystem) gen.UseConveyorSystem = false; return; }
+            if (gen?.UseConveyorSystem == true) gen.UseConveyorSystem = false;
             var refinery = block as IMyRefinery;
-            if (refinery != null && refinery.UseConveyorSystem) refinery.UseConveyorSystem = false;
+            if (refinery?.UseConveyorSystem == true) refinery.UseConveyorSystem = false;
         }
 
         // An uncapped TransferItemTo fills the machine to max, so the move is capped to land the fill on its target.
-        public static double FeedUnits(double roomVol, double perUnitVol, double stackUnits, bool usesFractions)
-        {
-            if (roomVol <= 0.0 || perUnitVol <= 0.0) return 0.0;
-            var units = roomVol / perUnitVol;
-            if (units > stackUnits) units = stackUnits;
-            if (!usesFractions) units = Math.Floor(units);
-            return units < 0.0 ? 0.0 : units;
-        }
+        public static double FeedUnits(double roomVol, double perUnitVol, double stackUnits, bool usesFractions) =>
+            roomVol <= 0 || perUnitVol <= 0 ? 0 : CapUnits(roomVol / perUnitVol, stackUnits, usesFractions);
 
         // A member whose share of a split would be under this fraction of its target drops out of the split, so a
         // small stack goes whole to the emptiest machines rather than costing a transfer per machine.
@@ -123,7 +109,7 @@ namespace IngameScript
         public static double LevelShare(List<double> fills, List<double> targets, double volume, double fill, double target)
         {
             var n = fills.Count;
-            if (n == 0) return 0.0;
+            if (n == 0) return 0;
             double sumT = 0, sumFT = 0, level = 0;
             var k = 0;
             for (; ; k++)
@@ -133,22 +119,22 @@ namespace IngameScript
                 level = (volume + sumFT) / sumT;
                 if (k == n - 1 || level <= fills[k + 1]) break;
             }
-            level = Math.Min(level, 1.0);
+            level = Math.Min(level, 1);
             while (k > 0 && level - fills[k] < MinShare)
             {
                 sumT -= targets[k];
                 sumFT -= fills[k] * targets[k];
                 k--;
-                level = Math.Min((volume + sumFT) / sumT, 1.0);
+                level = Math.Min((volume + sumFT) / sumT, 1);
             }
-            return Math.Max(0.0, level - fill) * target;
+            return Math.Max(0, level - fill) * target;
         }
 
         public static double CapUnits(double want, double stackUnits, bool usesFractions)
         {
             var units = want < stackUnits ? want : stackUnits;
             if (!usesFractions) units = Math.Floor(units);
-            return units < 0.0 ? 0.0 : units;
+            return units < 0 ? 0 : units;
         }
 
         // A remnant under this many units is useless and shows as a ~0 stack, so a capped move takes it along.
@@ -164,7 +150,7 @@ namespace IngameScript
         // CanItemsBeAdded's "no" means a constraint rejection or no room for a unit, so it counts as foreign only when
         // a whole unit would fit on volume — honoring a manual over-fill at any level.
         public static bool IsForeign(double freeVol, double perUnitVol, bool canAddOne) =>
-            freeVol < perUnitVol ? false : !canAddOne;
+            !(freeVol < perUnitVol) && !canAddOne;
     }
 
     // The instances share one queue buffer, safe because the ledger walk reads one assembler at a time.
@@ -172,36 +158,25 @@ namespace IngameScript
     {
         const string BlueprintPrefix = "MyObjectBuilder_BlueprintDefinition/";
 
-        readonly IMyAssembler assembler;
-        readonly List<MyProductionItem> buffer;
-        readonly List<MyInventoryItem> itemBuffer;
-        readonly Dictionary<string, float> upgrades;
+        public IMyAssembler Assembler;
+        public List<MyProductionItem> QueueBuffer;
+        public List<MyInventoryItem> ItemBuffer;
+        public Dictionary<string, float> Upgrades;
 
-        public AssemblerState(IMyAssembler block, int construct, AssemblerMark mark, List<MyProductionItem> sharedBuffer,
-            List<MyInventoryItem> sharedItemBuffer, Dictionary<string, float> sharedUpgrades)
-        {
-            assembler = block;
-            Construct = construct;
-            Mark = mark;
-            buffer = sharedBuffer;
-            itemBuffer = sharedItemBuffer;
-            upgrades = sharedUpgrades;
-        }
-
-        public long Id => assembler.EntityId;
-        public string Name => assembler.CustomName;
-        public string Model => assembler.BlockDefinition.SubtypeName;
-        public int Construct { get; }
-        public AssemblerMark Mark { get; }
+        public long Id => Assembler.EntityId;
+        public string Name => Assembler.CustomName;
+        public string Model => Assembler.BlockDefinition.SubtypeName;
+        public int Construct { get; set; }
+        public AssemblerMark Mark { get; set; }
         public bool IsReceiver { get; set; }
 
         // Survival kits have no cooperative mode and ignore the switch. Known by model rather than by setting it and
         // reading it back: every set is network-replicated, and one the game ignores would be retried on every build.
         public bool CanCooperate => !Model.Contains("SurvivalKit");
-        public bool Cooperative => assembler.CooperativeMode;
+        public bool Cooperative => Assembler.CooperativeMode;
         public void SetCooperative(bool on, bool dry)
         {
-            if (!dry) assembler.CooperativeMode = on;
+            if (!dry) Assembler.CooperativeMode = on;
         }
 
         // The game divides a blueprint's build time by the world speed multiplier times (the model's base speed +
@@ -211,39 +186,40 @@ namespace IngameScript
         {
             get
             {
-                upgrades.Empty();
-                (assembler as IMyUpgradableBlock)?.FillUpgradesDictionary(upgrades);
+                Upgrades.Empty();
+                (Assembler as IMyUpgradableBlock)?.FillUpgradesDictionary(Upgrades);
                 float productivity;
-                upgrades.Get("Productivity", out productivity);
+                Upgrades.Get("Productivity", out productivity);
                 var m = Model;
                 return Math.Max(0.1, productivity + (m == "SX_Wade2" ? 5 : m == "BasicAssembler" ? 0.7
                     : m.Contains("SurvivalKit") ? 0.3 : 1));
             }
         }
-        public bool IsWorking => assembler.IsWorking;
-        public bool IsOperational => Roles.IsOperational(assembler);
+        public bool IsWorking => Assembler.IsWorking;
+        public bool IsOperational => Roles.IsOperational(Assembler);
 
-        public bool IsDisassembling => assembler.Mode == MyAssemblerMode.Disassembly;
+        public bool IsDisassembling => Assembler.Mode == MyAssemblerMode.Disassembly;
 
         public void QueueInto(List<QueueEntry> into)
         {
             into.Empty();
-            buffer.Empty();
-            assembler.GetQueue(buffer);
-            foreach (var item in buffer)
+            QueueBuffer.Empty();
+            Assembler.GetQueue(QueueBuffer);
+            foreach (var item in QueueBuffer)
                 into.Push(new QueueEntry { Blueprint = item.BlueprintId.SubtypeName, Amount = (double)item.Amount });
         }
 
         public void OutputInto(Dictionary<string, double> into)
         {
             into.Empty();
-            itemBuffer.Empty();
-            assembler.GetInventory(1).GetItems(itemBuffer);
-            foreach (var item in itemBuffer)
+            ItemBuffer.Empty();
+            Assembler.GetInventory(1).GetItems(ItemBuffer);
+            foreach (var item in ItemBuffer)
             {
                 var key = ItemKey.Of(item.Type);
                 double amount;
-                into[key] = (into.Get(key, out amount) ? amount : 0.0) + (double)item.Amount;
+                into.Get(key, out amount);
+                into[key] = amount + (double)item.Amount;
             }
         }
 
@@ -251,7 +227,7 @@ namespace IngameScript
         // not a usable blueprint, which is exactly what false means here.
         public bool CanUse(string blueprint)
         {
-            try { return assembler.CanUseBlueprint(MyDefinitionId.Parse(BlueprintPrefix + blueprint)); }
+            try { return Assembler.CanUseBlueprint(MyDefinitionId.Parse(BlueprintPrefix + blueprint)); }
             catch (Exception) { return false; }
         }
 
@@ -260,26 +236,26 @@ namespace IngameScript
         // when it holds the same blueprint; -1 appends, merging only with a matching last entry.
         public void Append(string blueprint, double amount, int at, bool dry)
         {
-            if (!dry) assembler.InsertQueueItem(at, MyDefinitionId.Parse(BlueprintPrefix + blueprint), amount);
+            if (!dry) Assembler.InsertQueueItem(at, MyDefinitionId.Parse(BlueprintPrefix + blueprint), amount);
         }
 
         public void ClearQueue(bool dry)
         {
-            if (!dry) assembler.ClearQueue();
+            if (!dry) Assembler.ClearQueue();
         }
 
         // One removal per call, from the newest entry of the blueprint and never the unit in production, whose
         // progress would be lost — the planner sized the amount by the same rule, but the queue may have moved since.
         public double Trim(string blueprint, double amount, bool dry)
         {
-            buffer.Empty();
-            assembler.GetQueue(buffer);
-            for (var i = buffer.Count - 1; i >= 0; i--)
+            QueueBuffer.Empty();
+            Assembler.GetQueue(QueueBuffer);
+            for (var i = QueueBuffer.Count - 1; i >= 0; i--)
             {
-                if (buffer[i].BlueprintId.SubtypeName != blueprint) continue;
-                amount = Math.Min(amount, (double)buffer[i].Amount - (i == 0 ? 1 : 0));
+                if (QueueBuffer[i].BlueprintId.SubtypeName != blueprint) continue;
+                amount = Math.Min(amount, (double)QueueBuffer[i].Amount - (i == 0 ? 1 : 0));
                 if (amount < 1) return 0;
-                if (!dry) assembler.RemoveQueueItem(i, amount);
+                if (!dry) Assembler.RemoveQueueItem(i, amount);
                 return amount;
             }
             return 0;
@@ -289,7 +265,7 @@ namespace IngameScript
         public void SetDisassembling(bool on, bool dry)
         {
             var mode = on ? MyAssemblerMode.Disassembly : MyAssemblerMode.Assembly;
-            if (!dry && assembler.Mode != mode) assembler.Mode = mode;
+            if (!dry && Assembler.Mode != mode) Assembler.Mode = mode;
         }
     }
 }

@@ -42,6 +42,39 @@ namespace SHEPHERD.Tests
             Assert.False(feed.RoutingAllows(Iron));
         }
 
+        static MachineFeed Processor(bool feedCoMg) =>
+            new MachineFeed(new Mock<IMyInventory>().Object, 1, "Deuterium Processor", "Ores", 1000.0, key => true, null, true, feedCoMg);
+
+        [Fact]
+        public void DeuteriumProcessorIsNotFedCobaltOrMagnesiumByDefault()
+        {
+            var feed = Processor(false);
+            Assert.False(feed.RoutingAllows("Ore/Cobalt"));
+            Assert.False(feed.RoutingAllows("Ore/Magnesium"));
+            Assert.True(feed.RoutingAllows("Ore/Deuterium"));
+        }
+
+        [Fact]
+        public void DeuteriumProcessorIsFedCobaltAndMagnesiumWhenAsked()
+        {
+            var feed = Processor(true);
+            Assert.True(feed.RoutingAllows("Ore/Cobalt"));
+            Assert.True(feed.RoutingAllows("Ore/Magnesium"));
+        }
+
+        [Fact]
+        public void RefiningForAShortageNeverPicksTheDeuteriumProcessorForCobaltOrMagnesium()
+        {
+            Assert.False(Processor(true).CanTake("Ore/Cobalt"));
+            Assert.False(Processor(true).CanTake("Ore/Magnesium"));
+        }
+
+        [Fact]
+        public void AnOrdinaryRefineryIsFedCobalt()
+        {
+            Assert.True(Feed(key => true).RoutingAllows("Ore/Cobalt"));
+        }
+
         static MachineFeed FeedHolding(double volume)
         {
             var inv = new Mock<IMyInventory>();

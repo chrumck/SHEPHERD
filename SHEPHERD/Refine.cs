@@ -51,28 +51,24 @@ namespace IngameScript
     // flight suppresses re-requesting: write-on-change by construction.
     public class RefinePlanner
     {
-        readonly List<FeedRequest> requests = new List<FeedRequest>();
-        readonly List<string> needYield = new List<string>();
-        readonly List<string> blocked = new List<string>();
+        public readonly List<FeedRequest> Requests = new List<FeedRequest>();
+        public readonly List<string> NeedYield = new List<string>(),
+            // Unknown-yield ores short of a sample, withheld from open greedy feeds so the stock can accumulate: once in a
+            // refinery input it is ledger-protected, so the sample bar would never be reached.
+            UnderSampled = new List<string>(),
+            // Recomputed per plan, so a line holds on the status LCD while blocked and the log emits it only on entry.
+            Blocked = new List<string>();
         readonly List<string> keyScratch = new List<string>();
         readonly List<string> deficitKeys = new List<string>();
         readonly List<double> deficits = new List<double>();        // parallel to deficitKeys
         readonly List<string> oreKeys = new List<string>();
         readonly List<double> oreAvail = new List<double>();        // parallel to oreKeys
         readonly List<string> unknownOres = new List<string>();
-        readonly List<string> underSampled = new List<string>();
         readonly List<IRefineryFeed> freeFeeds = new List<IRefineryFeed>();
 
         public static string NoRefineryLine(string oreKey) => "refine " + oreKey + ": no refinery";
         public static string NeedOreLine(double sample, string oreKey) => "learn " + oreKey + ": need " + sample + " available";
 
-        public List<FeedRequest> Requests => requests;
-        public List<string> NeedYield => needYield;
-        // Unknown-yield ores short of a sample, withheld from open greedy feeds so the stock can accumulate: once in a
-        // refinery input it is ledger-protected, so the sample bar would never be reached.
-        public List<string> UnderSampled => underSampled;
-        // Recomputed per plan, so a line holds on the status LCD while blocked and the log emits it only on entry.
-        public List<string> Blocked => blocked;
         public string YieldReason;
 
         public void Plan(ProductionLedger ledger, ProductionFacts facts, List<IRefineryFeed> feeds, Func<string, bool> outputHasRoom)
@@ -83,10 +79,10 @@ namespace IngameScript
         public void Plan(ProductionLedger ledger, ProductionFacts facts, List<IRefineryFeed> feeds,
             Func<string, bool> outputHasRoom, double yieldSample)
         {
-            requests.Empty();
-            needYield.Empty();
-            blocked.Empty();
-            underSampled.Empty();
+            Requests.Empty();
+            NeedYield.Empty();
+            Blocked.Empty();
+            UnderSampled.Empty();
             freeFeeds.Empty();
             YieldReason = null;
             if (feeds != null)
@@ -120,10 +116,10 @@ namespace IngameScript
                 if (amount > oreAvail[o]) amount = oreAvail[o];
 
                 var feed = TakeFeed(ore);
-                if (feed == null) { blocked.Push(NoRefineryLine(ore)); oreAvail[o] = 0.0; continue; }
+                if (feed == null) { Blocked.Push(NoRefineryLine(ore)); oreAvail[o] = 0.0; continue; }
                 var request = new FeedRequest(ore, reason, amount);
                 feed.Constrain(request);
-                requests.Push(request);
+                Requests.Push(request);
                 oreAvail[o] -= amount;
                 foreach (var y in outputs) ReduceDeficit(y.Output, amount * y.Ratio);
             }
@@ -147,7 +143,7 @@ namespace IngameScript
                 {
                     if (outputHasRoom != null && !outputHasRoom(key))
                     {
-                        blocked.Push("refine " + key + ": output has no room");
+                        Blocked.Push("refine " + key + ": output has no room");
                         continue;
                     }
                     deficitKeys.Push(key);
@@ -160,7 +156,7 @@ namespace IngameScript
                 List<OreYield> outputs;
                 if (facts.TryYields(key, out outputs)) { oreKeys.Push(key); oreAvail.Push(avail); }
                 else if (avail >= yieldSample) unknownOres.Push(key);
-                else if (yieldSample > 0.0) underSampled.Push(key);
+                else if (yieldSample > 0.0) UnderSampled.Push(key);
             }
         }
 
@@ -211,23 +207,23 @@ namespace IngameScript
         {
             var remaining = false;
             for (var i = 0; i < deficits.Count && !remaining; i++) remaining = deficits[i] >= 1.0;
-            if (!remaining) { underSampled.Empty(); return; }
+            if (!remaining) { UnderSampled.Empty(); return; }
             if (freeFeeds.Count == 0) return;
-            var noCandidates = unknownOres.Count == 0 && underSampled.Count == 0;
+            var noCandidates = unknownOres.Count == 0 && UnderSampled.Count == 0;
             for (var i = 0; i < deficits.Count; i++)
             {
                 if (deficits[i] < 1.0) continue;
                 if (YieldReason == null) YieldReason = deficitKeys[i];
-                if (noCandidates) blocked.Push("refine " + deficitKeys[i] + ": no ore");
+                if (noCandidates) Blocked.Push("refine " + deficitKeys[i] + ": no ore");
             }
-            foreach (var ore in underSampled) blocked.Push(NeedOreLine(sampleNeed, ore));
+            foreach (var ore in UnderSampled) Blocked.Push(NeedOreLine(sampleNeed, ore));
             foreach (var ore in unknownOres)
             {
                 var compatible = false;
                 foreach (var feed in freeFeeds)
                     if (feed.CanTake(ore)) { compatible = true; break; }
-                if (compatible) needYield.Push(ore);
-                else blocked.Push(NoRefineryLine(ore));
+                if (compatible) NeedYield.Push(ore);
+                else Blocked.Push(NoRefineryLine(ore));
             }
         }
 

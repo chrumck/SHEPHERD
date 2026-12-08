@@ -107,15 +107,15 @@ namespace SHEPHERD.Tests
             Assert.Equal(2, overrides.Count);
 
             string cat;
-            Assert.True(overrides.TryGet("Ore/Ice", out cat));
+            Assert.True(overrides.Entries.TryGetValue("Ore/Ice", out cat));
             Assert.Equal("Water", cat);
-            Assert.False(overrides.TryGet("Ore/Nope", out cat));
+            Assert.False(overrides.Entries.TryGetValue("Ore/Nope", out cat));
 
-            Assert.True(overrides.Remove("Ore/Ice"));
-            Assert.False(overrides.Remove("Ore/Ice"));
+            Assert.True(overrides.Entries.Remove("Ore/Ice"));
+            Assert.False(overrides.Entries.Remove("Ore/Ice"));
             Assert.Equal(1, overrides.Count);
 
-            overrides.Clear();
+            overrides.Entries.Clear();
             Assert.Equal(0, overrides.Count);
         }
 
@@ -154,7 +154,7 @@ namespace SHEPHERD.Tests
             Assert.Equal(Categories.Ores, Category.ForKey("Ore/Gravel", overrides));
             overrides.Set("Ore/Gravel", "Rubble");
             Assert.Equal("Rubble", Category.ForKey("Ore/Gravel", overrides));
-            overrides.Remove("Ore/Gravel");
+            overrides.Entries.Remove("Ore/Gravel");
             Assert.Equal(Categories.Ores, Category.ForKey("Ore/Gravel", overrides));
         }
     }

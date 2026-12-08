@@ -46,9 +46,9 @@ namespace SHEPHERD.Tests
 
         static InventorySource ReserveHolding(ReservePool pool, double amount) => Reserve(Holding(PlateType, amount).Object, pool);
 
-        static ICategoryAcceptor Storage()
+        static CategoryAcceptor Storage()
         {
-            var target = new Mock<ICategoryAcceptor>();
+            var target = new Mock<CategoryAcceptor>();
             target.Setup(t => t.Accepts(It.IsAny<MyItemType>())).Returns(true);
             return target.Object;
         }

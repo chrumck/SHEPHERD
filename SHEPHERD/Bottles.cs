@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 
 namespace IngameScript
@@ -10,7 +9,7 @@ namespace IngameScript
         // Whether gas was consumed: the sweep cycles a stack through the tank until none is, so a stack bigger than
         // the tank's inventory still fills in one sweep.
         bool Refill(bool dry);
-        ICategoryAcceptor Intake { get; }
+        CategoryAcceptor Intake { get; }
         ISortSource Contents { get; }
     }
 
@@ -19,21 +18,21 @@ namespace IngameScript
     // into a tank as far as volume allows, refilled and returned, again until a refill consumes no gas — so the
     // tank's stored gas bounds the sweep, not its volume. Returned bottles append above the downward cursor and are
     // never re-lifted. Drain then empties bottles a user left in a tank. One transfer per tick, find/commit split.
-    public class BottleJob : IStepJob
+    public class BottleJob : CapYield, IStepJob
     {
         // Must differ from -1 (walked past index 0, advance): a returned bottle re-grows the source, so resetting a
         // spent -1 cursor to the top would re-lift it forever.
         const int Unset = int.MinValue;
 
-        enum Phase { Scan, Refill, Return, Decide, Drain }
+        enum Phase { Scan, Refill, Return, Drain }
 
         readonly List<ISortSource> sources;   // never a tank
         readonly List<IBottleTank> tanks;
-        readonly int examineBudget;
+        int examineBudget;
 
         Phase phase;
         int srcCursor;
-        int resumeIndex = Unset;   // not advanced on a lift: Decide loops or advances it
+        int resumeIndex = Unset;   // not advanced on a lift: the return loops or advances it
         IBottleTank activeTank;
         ISortSource activeSource;
         bool refillConsumed;
@@ -63,9 +62,6 @@ namespace IngameScript
         // A dry sweep moves and fills nothing but still sends each tank a round trip, so the sweep's code has run once
         // before a real one needs it.
         public bool Dry;
-        // True past half the instruction cap: a unit's cost grows with the grid and the cap aborts the script, so a
-        // step yields then too.
-        public Func<bool> Full = () => false;
 
         public StepResult Step()
         {
@@ -97,23 +93,17 @@ namespace IngameScript
                 }
                 if (phase == Phase.Return)
                 {
-                    // No accept pre-check: the source just vacated these bottles, so it has room and is reachable.
-                    var back = PrepareReturn(activeTank, activeSource);
-                    phase = Phase.Decide;
-                    if (back) return StepResult.Found;
-                    continue;
-                }
-                if (phase == Phase.Decide)
-                {
                     phase = Phase.Scan;
                     if (!refillConsumed) resumeIndex--;
+                    // No accept pre-check: the source just vacated these bottles, so it has room and is reachable.
+                    if (PrepareReturn(activeTank, activeSource)) return StepResult.Found;
                     continue;
                 }
                 if (phase == Phase.Scan)
                 {
                     var r = ScanForBottle();
-                    if (r == StepResult.Found || r == StepResult.Scanned) return r;
-                    phase = Phase.Drain; drainTank = 0; drainRefilled = false;
+                    if (r != StepResult.Done) return r;
+                    phase = Phase.Drain;
                     continue;
                 }
 
@@ -155,10 +145,7 @@ namespace IngameScript
                     {
                         examined++;
                         if (t == null || !src.CanPlaceAt(i, t.Intake)) continue;
-                        src.Prepare(i, t.Intake);
-                        pendingSource = src;
-                        committingReturn = false;
-                        commitPending = true;
+                        Pend(src, i, t.Intake, null);
                         activeTank = t;
                         activeSource = src;
                         phase = Phase.Refill;
@@ -196,14 +183,10 @@ namespace IngameScript
                 {
                     if (examined >= examineBudget || Full()) return StepResult.Scanned;
                     examined++;
-                    var dest = sources[drainSource++] as ICategoryAcceptor;
+                    var dest = sources[drainSource++] as CategoryAcceptor;
                     if (dest == null || !src.CanPlaceAt(idx, dest)) continue;
                     drainSource = 0;
-                    src.Prepare(idx, dest);
-                    pendingSource = src;
-                    committingReturn = true;
-                    pendingReturnTank = t.Intake.Name;
-                    commitPending = true;
+                    Pend(src, idx, dest, t);
                     return StepResult.Found;
                 }
                 // All of a tank's bottles route the same way, so one with no taker strands the whole tank.
@@ -215,18 +198,24 @@ namespace IngameScript
 
         bool PrepareReturn(IBottleTank t, ISortSource dest)
         {
-            var acc = dest as ICategoryAcceptor;
+            var acc = dest as CategoryAcceptor;
             if (acc == null) return false;
             var src = t.Contents;
             src.Refresh();
             var n = src.Count;
             if (n <= 0) return false;
-            src.Prepare(n - 1, acc);
-            pendingSource = src;
-            committingReturn = true;
-            pendingReturnTank = t.Intake.Name;
-            commitPending = true;
+            Pend(src, n - 1, acc, t);
             return true;
+        }
+
+        // A return names the tank it empties: a failed one strands that tank.
+        void Pend(ISortSource src, int index, CategoryAcceptor target, IBottleTank returnFrom)
+        {
+            src.Prepare(index, target);
+            pendingSource = src;
+            committingReturn = returnFrom != null;
+            pendingReturnTank = returnFrom?.Intake.Name;
+            commitPending = true;
         }
 
         // Budgeted per source: the empty sources ahead of the first stack are walked again for every tank.
@@ -259,8 +248,7 @@ namespace IngameScript
 
         void RecordStranded(string tankName)
         {
-            foreach (var t in StrandedTanks) if (t == tankName) return;
-            StrandedTanks.Push(tankName);
+            if (!StrandedTanks.Contains(tankName)) StrandedTanks.Push(tankName);
         }
     }
 }

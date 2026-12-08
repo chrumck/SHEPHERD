@@ -30,9 +30,9 @@ namespace SHEPHERD.Tests
             public double AmountAt(int index) => amounts[index];
             public bool ShouldDrain(int index) => true;
             public bool DemandOnly => false;
-            public bool IsSameAs(ICategoryAcceptor acceptor) => false;
-            public bool CanPlaceAt(int index, ICategoryAcceptor target) => false;
-            public void Prepare(int index, ICategoryAcceptor target) { }
+            public bool IsSameAs(CategoryAcceptor acceptor) => false;
+            public bool CanPlaceAt(int index, CategoryAcceptor target) => false;
+            public void Prepare(int index, CategoryAcceptor target) { }
             public CommitResult Commit(bool dry) => CommitResult.Refused;
         }
 

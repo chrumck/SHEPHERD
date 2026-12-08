@@ -59,7 +59,8 @@ Everything is driven by block names. The `SHEPHERD` keyword and the word after i
 | `[SHEPHERD-Split]` | On a connector: nothing beyond it is managed (see **Docked ships**). |
 | `[SHEPHERD-RESERVE]`, `[SHEPHERD-RESERVE:Name]` | Reserve-pool container (see **Reserve pools**). |
 | `[SHEPHERD-Main]`, `[SHEPHERD-Coop]` | The assembler SHEPHERD crafts on, and the ones that help it (see **Assembler modes**). |
-| `[SHEPHERD]`, `[SHEPHERD-LOG]`, `[SHEPHERD-DEBUG]` | Status, log and run-time screens; `[SHEPHERD]` on a light makes it a status light (see **Displays**). |
+| `[SHEPHERD]`, `[SHEPHERD-LOG]`, `[SHEPHERD-DEBUG]` | Status, log and run-time screens; `[SHEPHERD]` on a light makes it a status light (see **Displays**). Add `.N` for screen N of a cockpit or programmable block: `[SHEPHERD-LOG.1]`. |
+| `[SHEPHERD-LIGHT]` | Status light: shows the status panel's verdict as a light's colour or a screen's background, leaving the screen's text alone but black (see **Displays**). |
 
 A container tag or reserve tag on a block **without an inventory** (an LCD) makes it a stock or levels screen
 instead.
@@ -104,8 +105,14 @@ Component/Explosives=Explosives
 ## Displays
 
 Name any block with a screen. All are optional. Only the first `[SHEPHERD]`, `[SHEPHERD-LOG]` and
-`[SHEPHERD-DEBUG]` found are used; levels and stock screens can be as many as you like. `[SHEPHERD]` on a light
-makes a status light instead (item 6), as many as you like.
+`[SHEPHERD-DEBUG]` found are used; levels and stock screens can be as many as you like. `[SHEPHERD-LIGHT]`, or
+`[SHEPHERD]` on a light, makes a status light (item 6), as many as you like.
+
+**A block with several screens** (a cockpit, a programmable block, a button panel): end the tag in `.N` to
+pick screen N, counted from 0 — `[SHEPHERD-LOG.1]`, `[SHEPHERD-RESERVE:Ammo.2]`, `[SHEPHERD:Ores.1]`. Without
+it, screen 0. One block can carry several screens' tags: `Cockpit [SHEPHERD.0] [SHEPHERD-LOG.1]`. A screen the
+block doesn't have is a status line (`Cockpit [SHEPHERD-LOG.4]: no screen 4`), and that panel goes to the next
+block tagged for it.
 
 1. **`[SHEPHERD]` — status.** Version, health (`working` / `idle` / `learning` / `standing by` / `HALTED`),
    the programmable block drawing it, a ticking clock, how many tagged assemblers it controls — those
@@ -125,6 +132,7 @@ makes a status light instead (item 6), as many as you like.
    craft Component/SteelPlate: disassembly queued        ← waiting for the opposite order
    learn Component/ModAlloy: batch some on Main Assembler   ← needs you: queue a batch there
    can't reach Refinery for Ores - check conveyor/sorter        ← needs you
+   reserve Ship full - no room for AmmoMagazine/NATO_5p56x45mm   ← needs you: make room in its containers
    reserves Ammo and Ship both want All of Ingot/Iron - only one fills   ← needs you
    clearing stalled disassembly queue on Assembler 3     ← fixing it itself
    ```
@@ -143,9 +151,12 @@ makes a status light instead (item 6), as many as you like.
    until it appears: logging off earlier freezes the rest of them until you are back, when they draw limiter warnings.
 3. **`[SHEPHERD-DEBUG]` — run times.** Peak and rolling-average run time against the server's limits,
    estimated sim speed, block counts and a per-tick-kind table — where you check server-legality.
-   1. `U1 4% · U10 95% · U100 1%` — time spent at each speed. `U1` (every tick) while items queue up, after
-      Check Code, during a bottle sweep and in learn mode; `U10` when caught up or slowed after a long run or
+   1. `U1 4% · U10 95% · U100 1%` — time spent at each speed. `U1` (every tick) while items queue up faster than
+      a base's routine harvests and top-ups, or a sort pass runs out of time before reaching every container, after
+      Check Code and in learn mode; `U10` when caught up, during a bottle sweep, or slowed after a long run or
       a sim dip, or for a few seconds after two runs over `spikeMs`; `U100` when holding back for a lagging server, standing by or `HALTED`.
+      Time the server leaves the script unrun (a grid frozen until its owner logs in) counts toward neither these
+      shares nor `uptime`.
    2. `THROTTLED · U10` in the header has two causes, counted apart: `thr xN P%` (a run over the per-run
       limit) and `wary xN P%` (the server's sim speed dipped).
    3. `over N` on each row counts every run over `peakMs`, including ones a garbage collection landed on
@@ -172,14 +183,21 @@ makes a status light instead (item 6), as many as you like.
     AngleGrinderItem  1
     WelderItem        2
    ```
-6. **`[SHEPHERD]` on a light — status light.** The status panel's verdict as a colour you can see across the base:
+6. **`[SHEPHERD-LIGHT]` — status light.** The status panel's verdict as a colour you can see across the base: a
+   light's colour, or a screen's background. `[SHEPHERD]` on a light does the same. A screen keeps its own text,
+   turned black, so one LCD can be both: `Status [SHEPHERD] [SHEPHERD-LIGHT]` draws the status panel on the colour, and
+   `Sorter [SHEPHERD-LIGHT]` keeps whatever you typed on it. The screen is switched to Text and images, the only
+   mode that shows a background colour; an image picked on it covers the colour. `.N` picks a screen, as above.
    1. **Green:** `working` or `idle` with nothing below the status panel's rule but production work, or
       `standing by`.
    2. **Yellow:** `learning`, when nothing moves on purpose, or a line below the rule that is not
       production work (`crafting`, `disassembling`, `refining`) — read the status panel.
    3. **Red:** `HALTED`, or standing down after the server's PB limiter warned it was about to punish the block.
 
-   SHEPHERD sets only the colour; radius, intensity, blinking and on/off stay yours. A programmable block that has
+   A screen shows the same bright colours as a light, with its text black, which reads on all three.
+
+   SHEPHERD sets only the colour; radius, intensity, blinking and on/off stay yours, and a screen's text, font and
+   font colour. A programmable block that has
    stopped running (switched off, damaged, blocked) can't change it, so the light keeps its last colour: the status
    panel's ticking clock is what shows SHEPHERD is running.
 
@@ -198,16 +216,18 @@ back. Keys are case-sensitive. An edit applies by itself within seconds of closi
 | `reactorFillPct` | `15` | 0–100 | How full SHEPHERD keeps reactor inputs, % of volume. `0` = don't feed. |
 | `gasGenFillPct` | `50` | 0–100 | Same for O2/H2 generators. |
 | `refineryFillPct` | `30` | 0–100 | Same for refineries. `0` also stops refining for `A` quotas. |
-| `bottleSweepMinutes` | `3` | ≥ 0 | How often stored gas bottles are refilled through a gas tank. `0` = never. |
+| `bottleSweepMinutes` | `3` | ≥ 0 | How often stored gas bottles are refilled through a gas tank. After the script has gone unrun for a while (a server freezes an offline player's grids until they log in), the next sweep waits a full interval. `0` = never. |
 | `sortPassSeconds` | `60` | ≥ 0 | Longest sort pass before a rescan refreshes plans and counts (~8 % throughput cost). `0` = no limit. |
 | `priority` | `0` | whole number | Which of several SHEPHERD blocks leads; higher wins. |
 | `factionShare` | `false` | | Also manage blocks other players shared with your faction. |
 | `dockedProduction` | `false` | | Also feed, harvest and queue a docked ship's refineries and assemblers (crafting only — never disassembly). |
 | `dockedFuel` | `false` | | Also top up a docked ship's reactors and generators (never empties them). |
 | `autoUnloadShip` | `false` | | Unload every docked ship whenever it docks, not only on `unloadShip`. |
+| `feedCoMgToD2Processor` | `false` | | Also feed cobalt and magnesium ore to the Deuterium Processor (TDU Server Mod Pack), which turns 400 cobalt or 200 magnesium into 1 deuterium ore. |
 | `peakMs` | `1.5` | 0.001–1000 | A run longer than this backs SHEPHERD off, its time divided by sim speed as the limiter counts it; set it to your server's per-run limit. |
 | `parkSim` | `0.75` | 0–0.99 | Park while sim speed keeps dropping below this. `0` = never park. |
-| `resumeSim` | `0.8` | up to 1 | Resume once average sim speed is back above this. Must be ≥ `parkSim`, or both revert. |
+| `resumeSim` | `0.8` | up to 1 | Resume once average sim speed is back above this and `parkCalmSeconds` have passed. Must be ≥ `parkSim`, or both revert. |
+| `parkCalmSeconds` | `5` | ≥ 0 | A park also waits until sim speed has stayed above `parkSim` this long, since lag comes in waves. Each park within a minute of the last resume doubles it, up to 16×; a minute without a park resets it. `0` = no hold. |
 | `backoffSim` | `1` | 0–1 | The `peakMs` back-off applies only below this sim speed. `1` = always, `0` = never. |
 | `spikeMs` | `8` | 0.001–1000 | A run longer than this is a spike, its time divided by sim speed. At any sim speed, a second spike within `spikeWindowSeconds` pauses SHEPHERD's heavy work and screens until the first is that old. |
 | `spikeWindowSeconds` | `10.5` | ≥ 0 | That window, in real seconds. `0` = no pause. |
@@ -220,10 +240,15 @@ every machine of a kind, the emptiest is fed first and the supply is shared, so 
 fraction of their targets; fuel already in a machine is never moved to another. Output is collected every
 15 s, or at once when a reserve or machine wants it. SHEPHERD turns off **Use Conveyor System** on every
 base machine it feeds and never turns it back on. On a kind set to `0` or a block tagged `[SHEPHERD-Off]`,
-switch it back on yourself and it stays on.
+switch it back on yourself and it stays on. A machine is fed whatever it accepts, modded fuels and ores included,
+with one exception: the Deuterium Processor gets no cobalt or magnesium ore unless `feedCoMgToD2Processor=true`,
+and never for an ingot shortage, since it makes no ingots from them. With its own conveyor on, the processor pulls
+them in by itself.
 
 **Bottles.** A script can't read a bottle's fill, so every sweep refills them all, full or not, reserve
-containers included — hence the long interval.
+containers included — hence the long interval. SHEPHERD turns off **Auto-Refill** on each base gas tank it
+refills bottles in: with it on, the tank refills inside every move into it, a second costly call in that run, and
+the sweep leaves no bottles in a tank anyway. With `bottleSweepMinutes=0` it changes nothing.
 
 **Server limits.** The defaults are set for Destiny's Advanced PB Limiter: 1.5 ms per run at any sim speed, with
 each run's time divided by sim speed as the limiter does. **Raising `peakMs` or lowering `parkSim`/`backoffSim` lets
@@ -247,7 +272,7 @@ from the `priority` line is off):
 ```
 reloaded 2 pools, 14 quotas, 3 overrides, 0 facts
 priority 0, dockedProduction
-peakMs 1.5, parkSim 0.75, resumeSim 0.8, backoffSim 1
+peakMs 1.5, parkSim 0.75, resumeSim 0.8, parkCalmSeconds 5, backoffSim 1
 spikeMs 8, spikeWindowSeconds 10.5, startupSeconds 45
 fill % 15/50/30, bottles 3 min, pass 60 s, UTC+1, wrap 40
 ```
@@ -271,6 +296,9 @@ several containers.
    refills its gas bottles, which come back to it).
 3. **A pool with quotas holds only what they name:** anything else in it moves out to its category.
 4. A block with both a reserve tag and a `[SHEPHERD:…]` tag is reserve-only, and the status panel says so.
+5. **Give a pool room for its quotas.** When a pool is short of an item that waits elsewhere but none of its
+   containers can take one more, the status panel shows `reserve Ship full - no room for <item>`. That waiting stock
+   still counts as on hand, so an `A` quota doesn't craft more either.
 
 ### 2. Write the quotas
 
@@ -312,7 +340,9 @@ A trailing `A` lets SHEPHERD make the difference. Crafting needs an assembler ta
 1. Fuel and ore already loaded into reactors, generators and refineries are spoken for; everything else counts,
    assembler contents and machine output included. Since the count is grid-wide, a pool made only of `A` lines
    needs no container: a `[Reserve:Quotas]` section of crafting targets works on its own. Quotas for the same
-   item in several pools add up: `100MA` in two pools makes 200.
+   item in several pools add up: `100MA` in two pools makes 200. One `A` line covers every pool quoting the item:
+   with `200MA` in one pool and a plain `60` in another, both shortfalls are crafted, with at most 200 (the sum
+   of the `A` amounts) queued at a time. Without any `A` line for the item, nothing is crafted for it.
 2. Ingots are refined, never disassembled (`500LA` on an ingot acts as `500L`). Ore can't be made. `AllA`
    is invalid.
 3. **Assembling adds to queues and never takes away your units** — SHEPHERD never clears or reorders queues.

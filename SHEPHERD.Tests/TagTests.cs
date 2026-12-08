@@ -117,6 +117,49 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
+        public void ATrailingDotNumberNamesTheScreenOfEachSurfaceTag()
+        {
+            var t = Tags.Parse("Cockpit [SHEPHERD.1] [SHEPHERD-DEBUG.2] [shepherd-log.3]");
+            Assert.True(t.IsStatusLcd);
+            Assert.True(t.IsDebugLcd);
+            Assert.True(t.IsLogLcd);
+            Assert.Equal(1, t.StatusScreen);
+            Assert.Equal(2, t.DebugScreen);
+            Assert.Equal(3, t.LogScreen);
+
+            var levels = Tags.Parse("PB [SHEPHERD-RESERVE:Ship.1]");
+            Assert.Equal("Ship", levels.ReservePool);
+            Assert.Equal(1, levels.Screen);
+            Assert.Equal("", Tags.Parse("PB [SHEPHERD-RESERVE.1]").ReservePool);
+
+            var stock = Tags.Parse("PB [SHEPHERD:Ores,Ingots.1]");
+            Assert.Equal(new[] { Categories.Ores, Categories.Ingots }, stock.Categories);
+            Assert.Equal(1, stock.Screen);
+        }
+
+        [Fact]
+        public void WithoutADotNumberTheScreenIsZeroAndTheNameIsKept()
+        {
+            var t = Tags.Parse("[SHEPHERD-LOG]");
+            Assert.True(t.IsLogLcd);
+            Assert.Equal(0, t.LogScreen);
+            Assert.Equal("Ship.A", Tags.Parse("[SHEPHERD-RESERVE:Ship.A]").ReservePool);   // not a number
+            Assert.Equal("Ship.-1", Tags.Parse("[SHEPHERD-RESERVE:Ship.-1]").ReservePool); // no negative screen
+            Assert.False(Tags.Parse("[SHEPHERD-LOG.x]").IsLogLcd);
+        }
+
+        [Fact]
+        public void LightScopeTakesAScreenLikeEveryPanel()
+        {
+            var t = Tags.Parse("Panel [SHEPHERD-LOG] [shepherd-light.1]");
+            Assert.True(t.IsLight);
+            Assert.True(t.IsLogLcd);
+            Assert.False(t.IsStatusLcd);
+            Assert.Equal(1, t.LightScreen);
+            Assert.Equal(0, t.LogScreen);
+        }
+
+        [Fact]
         public void NoTag()
         {
             var t = Tags.Parse("Cargo Container 3");

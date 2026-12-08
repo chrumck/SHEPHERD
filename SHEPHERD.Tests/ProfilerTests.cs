@@ -10,8 +10,9 @@ namespace SHEPHERD.Tests
                              int waries = 0, double warySec = 0.0)
         {
             var sb = new StringBuilder();
-            Profiler.Render(sb, "9.9.9", "Base PB", "working", cadence, 3, 507, 7, throttles, throttleSec, waries, warySec,
-                            0.98, 0.95, stats);
+            var pacer = new Pacer { Backoffs = throttles, BackoffTime = throttleSec, Waries = waries, WaryTime = warySec };
+            pacer.SetSim(0.98, 0.95);
+            Profiler.Render(sb, "9.9.9", "Base PB", "working", cadence, 3, 507, 7, pacer, stats);
             return sb.ToString();
         }
 

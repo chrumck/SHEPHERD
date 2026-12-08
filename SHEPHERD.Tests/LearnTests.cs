@@ -151,9 +151,9 @@ namespace SHEPHERD.Tests
             Finish();
             learner.Apply(overrides);
             string cat;
-            Assert.True(overrides.TryGet("Ore/Ice", out cat));
+            Assert.True(overrides.Entries.TryGetValue("Ore/Ice", out cat));
             Assert.Equal("Ice", cat);
-            Assert.False(overrides.TryGet("Ore/Stone", out cat));
+            Assert.False(overrides.Entries.TryGetValue("Ore/Stone", out cat));
         }
 
         // --- reserves ---

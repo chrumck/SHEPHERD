@@ -45,7 +45,7 @@ namespace SHEPHERD.Tests
             Assert.False(log.Dirty);          // nothing added yet
             log.Push("x");
             Assert.True(log.Dirty);
-            log.ClearDirty();
+            log.Dirty = false;
             Assert.False(log.Dirty);
             log.Push("y");
             Assert.True(log.Dirty);           // a new message re-dirties for the next render

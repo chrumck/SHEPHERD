@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace IngameScript
@@ -20,35 +21,32 @@ namespace IngameScript
 
         public static bool TryParse(string value, out Quota quota)
         {
-            quota = new Quota { Mode = QuotaMode.Exact };
-            if (value == null) return false;
-            var s = value.Trim();
-            if (s.Length == 0) return false;
+            quota = new Quota();
+            var s = value?.Trim();
+            if (string.IsNullOrEmpty(s)) return false;
 
             if (s.Is("All"))
             {
-                quota = new Quota { Mode = QuotaMode.All };
+                quota.Mode = QuotaMode.All;
                 return true;
             }
 
             // Canonical suffix order is <amount>[M|L][A]: peel the trailing A first, then the mode letter, so a
             // reordered ("100AM"), repeated ("100AA"), or "AllA" value (All has no finite production target) falls
             // through to the numeric parse and is rejected.
-            var auto = false;
             var last = s[s.Length - 1];
-            if (last == 'A' || last == 'a') { auto = true; s = s.Cut(0, s.Length - 1); }
+            var auto = last == 'A' || last == 'a';
+            if (auto) s = s.Cut(0, s.Length - 1);
             if (auto && s.Is("All")) return false;
 
-            var mode = QuotaMode.Exact;
             last = s.Length > 0 ? s[s.Length - 1] : ' ';
-            if (last == 'M' || last == 'm') { mode = QuotaMode.Min; s = s.Cut(0, s.Length - 1); }
-            else if (last == 'L' || last == 'l') { mode = QuotaMode.Limit; s = s.Cut(0, s.Length - 1); }
+            var mode = last == 'M' || last == 'm' ? QuotaMode.Min : last == 'L' || last == 'l' ? QuotaMode.Limit : QuotaMode.Exact;
+            if (mode != QuotaMode.Exact) s = s.Cut(0, s.Length - 1);
 
             // Plain TryParse: SE runs PB scripts under InvariantCulture, so '.' is the decimal separator whatever the
             // server locale.
             double target;
-            if (!double.TryParse(s.Trim(), out target)) return false;
-            if (target < 0) return false;
+            if (!double.TryParse(s.Trim(), out target) || target < 0) return false;
 
             quota = new Quota { Mode = mode, Target = target, AutomaticProduction = auto };
             return true;
@@ -75,33 +73,30 @@ namespace IngameScript
         // keys always contain '/', so this key can't collide with one.
         public const string DockedKey = "docked";
         public bool Docked;
-        readonly Dictionary<string, Quota> quotas = new Dictionary<string, Quota>();
+        // The concrete dictionary (not an interface view) so a foreach stays a struct enumerator — the production
+        // ledger walks every pool's quotas when planning.
+        public readonly Dictionary<string, Quota> Quotas = new Dictionary<string, Quota>();
         Dictionary<string, double> counts = new Dictionary<string, double>();
         Dictionary<string, double> tally = new Dictionary<string, double>();
         string[] categories = new string[0];
 
         public ReservePool(string name) { Name = name; }
 
-        public int QuotaCount => quotas.Count;
-        public bool TryGetQuota(string key, out Quota quota) => quotas.Get(key, out quota);
-        // The concrete dictionary (not an interface view) so a foreach stays a struct enumerator — the production
-        // ledger walks every pool's quotas when planning.
-        public Dictionary<string, Quota> Quotas => quotas;
+        public int QuotaCount => Quotas.Count;
 
         public string[] Categories => categories;
 
         // Lookups use the prefix-free key, so a hand-written MyObjectBuilder_ key is normalized here or it never matches.
-        public void SetQuota(string key, Quota quota) => quotas[Category.ShortTypeId(key)] = quota;
+        public void SetQuota(string key, Quota quota) => Quotas[Category.ShortTypeId(key)] = quota;
 
         // Honors the category overrides, else an overridden quota item would route to its override category while the
         // intake sat under the built-in one, and the reserve would never pull it.
         public void RecomputeCategories(CategoryOverrides overrides)
         {
             var set = new List<string>();
-            foreach (var key in quotas.Keys)
+            foreach (var key in Quotas.Keys)
             {
-                string cat;
-                if (overrides == null || !overrides.TryGet(key, out cat)) cat = Category.ForKey(key);
+                var cat = Category.ForKey(key, overrides);
                 if (!set.Contains(cat)) set.Push(cat);
             }
             categories = set.ToArray();
@@ -110,10 +105,14 @@ namespace IngameScript
         // Containers carrying this pool's tag in the current scan; zero means the pool's quotas have nowhere to land.
         public int Containers;
 
+        // The short keys offered to this pool in the current sort lap, by whether one of its containers had room for a
+        // unit. A key only ever refused is stock waiting elsewhere for a full pool: it can't move and isn't crafted.
+        public readonly List<string> Room = new List<string>(), NoRoom = new List<string>();
+
         // Crafting counts every pool's quotas against grid-wide stock, so a pool of only A lines works with no container.
         public bool AllAutomatic()
         {
-            foreach (var q in quotas.Values) if (!q.AutomaticProduction) return false;
+            foreach (var q in Quotas.Values) if (!q.AutomaticProduction) return false;
             return true;
         }
 
@@ -127,7 +126,7 @@ namespace IngameScript
         {
             Quota q;
             double have;
-            if (quotas.Count == 0 || quotas.Get(key, out q))
+            if (Quotas.Count == 0 || Quotas.Get(key, out q))
                 tally[key] = (tally.Get(key, out have) ? have : 0) + amount;
         }
 
@@ -138,27 +137,14 @@ namespace IngameScript
             tally = live;
         }
 
-        public void TookIn(string key, double amount)
-        {
-            double have;
-            counts[key] = (counts.Get(key, out have) ? have : 0) + amount;
-        }
+        public void TookIn(string key, double amount) => counts[key] = Count(key) + amount;
 
-        public void TookOut(string key, double amount)
-        {
-            double have;
-            var left = (counts.Get(key, out have) ? have : 0) - amount;
-            counts[key] = left < 0 ? 0 : left;
-        }
+        public void TookOut(string key, double amount) => counts[key] = Math.Max(Count(key) - amount, 0);
 
         public double Deficit(string key)
         {
             Quota q;
-            if (!quotas.Get(key, out q)) return 0;
-            if (q.Mode == QuotaMode.All) return double.MaxValue;
-
-            var have = Count(key);
-            return have < q.Target ? q.Target - have : 0;
+            return !Quotas.Get(key, out q) ? 0 : q.Mode == QuotaMode.All ? double.MaxValue : Math.Max(q.Target - Count(key), 0);
         }
 
         // A Min surplus counts too, though only another pool's intake may take it: the production ledger sums every
@@ -166,11 +152,7 @@ namespace IngameScript
         public double Excess(string key)
         {
             Quota q;
-            if (!quotas.Get(key, out q)) return 0;
-            if (q.Mode == QuotaMode.All) return 0;
-
-            var have = Count(key);
-            return have > q.Target ? have - q.Target : 0;
+            return Quotas.Get(key, out q) && q.Mode != QuotaMode.All ? Math.Max(Count(key) - q.Target, 0) : 0;
         }
 
         // fraction exceeds 1 when the pool is stocked above quota.
@@ -178,7 +160,7 @@ namespace IngameScript
         {
             var have = 0.0;
             var target = 0.0;
-            foreach (var pair in quotas)
+            foreach (var pair in Quotas)
             {
                 if (pair.Value.Mode == QuotaMode.All) continue;
                 target += pair.Value.Target;
@@ -202,7 +184,7 @@ namespace IngameScript
         {
             firstPool.Empty();
             foreach (var pool in pools.Values)
-                foreach (var pair in pool.quotas)
+                foreach (var pair in pool.Quotas)
                 {
                     if (pair.Value.Mode != QuotaMode.All) continue;
                     string first;

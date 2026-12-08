@@ -22,12 +22,13 @@ namespace IngameScript
     // assembler.
     public class CraftPlanner
     {
-        readonly List<CraftAction> actions = new List<CraftAction>();
-        readonly List<string> needBlueprint = new List<string>();
-        readonly List<string>[] unassigned = { new List<string>(), new List<string>(), new List<string>(), new List<string>(),
-            new List<string>(), new List<string>(), new List<string>(), new List<string>() };
-        readonly List<string> heldAssembly = new List<string>();
-        readonly List<string> heldDisassembly = new List<string>();
+        public readonly List<CraftAction> Actions = new List<CraftAction>();
+        public readonly List<string> NeedBlueprint = new List<string>(), HeldAssembly = new List<string>(),
+            HeldDisassembly = new List<string>();
+        // Keys with work no assembler took, indexed by why: NoMain (no assembler takes orders), MainOff (none of those
+        // is operational), MainBusy (all operational ones disassemble), NoAssembler (none of them can make it — or, for
+        // a surplus, none is free to take it over). Surplus keys sit Disassembly further on.
+        public readonly List<string>[] Unassigned = new List<string>[8];
         readonly List<string> keyScratch = new List<string>();
         readonly List<int> modelOf = new List<int>();               // parallel to the snapshots
         readonly List<IAssemblerState> modelProbe = new List<IAssemblerState>();
@@ -36,7 +37,6 @@ namespace IngameScript
         readonly List<double> weight = new List<double>();          // parallel: own speed + a Main's share of the Coops'
         readonly List<double> crewLoad = new List<double>();        // parallel: a Main's share of the Coops' queued units
         readonly List<int> candidates = new List<int>();
-        const double StallSeconds = 120.0;
         const double MinShare = 5.0;
         long observedDisassembler;
         double observedQueueAmount;
@@ -45,7 +45,9 @@ namespace IngameScript
         bool homeHasMain;
         readonly List<QueueClaim> claims = new List<QueueClaim>();
         readonly List<QueueEntry> queueScratch = new List<QueueEntry>();
-        int lastEntry;              // set by Queued: the blueprint's last queue entry, -1 for none
+        // Set by Queued: the blueprint's last queue entry (-1 for none), and what one trim can take from it.
+        int lastEntry;
+        double removable;
 
         // Units SHEPHERD queued on one assembler per blueprint, so a trim only takes back its own work. Building and a
         // Coop's batch take from the queue's front, so a drop in the blueprint's units uses up the units Ahead first;
@@ -63,16 +65,13 @@ namespace IngameScript
         // user's own Disassembly mode.
         public long TrackedDisassembler;
 
-        public List<CraftAction> Actions => actions;
-        public List<string> NeedBlueprint => needBlueprint;
-        // Keys with work no assembler took, indexed by why: NoMain (no assembler takes orders), MainOff (none of those
-        // is operational), MainBusy (all operational ones disassemble), NoAssembler (none of them can make it — or, for
-        // a surplus, none is free to take it over). Surplus keys sit Disassembly further on.
-        public List<string>[] Unassigned => unassigned;
         public const int NoMain = 0, MainOff = 1, MainBusy = 2, NoAssembler = 3, Disassembly = 4;
-        public List<string> HeldAssembly => heldAssembly;
-        public List<string> HeldDisassembly => heldDisassembly;
         public string StalledQueueStatus;
+
+        public CraftPlanner()
+        {
+            for (var i = 0; i < Unassigned.Length; i++) Unassigned[i] = new List<string>();
+        }
 
         public void Plan(ProductionLedger ledger, ProductionFacts facts, List<AssemblerSnapshot> assemblers)
         {
@@ -82,11 +81,11 @@ namespace IngameScript
         public void Plan(ProductionLedger ledger, ProductionFacts facts, List<AssemblerSnapshot> assemblers,
             long unavailableAssembler, double nowSeconds)
         {
-            actions.Empty();
-            needBlueprint.Empty();
-            foreach (var u in unassigned) u.Empty();
-            heldAssembly.Empty();
-            heldDisassembly.Empty();
+            Actions.Empty();
+            NeedBlueprint.Empty();
+            foreach (var u in Unassigned) u.Empty();
+            HeldAssembly.Empty();
+            HeldDisassembly.Empty();
             GroupModels(assemblers);
             ReconcileClaims(ledger, facts, assemblers);
             // The game gives a Coop work only in Assembly mode, so one left in Disassembly would idle for good.
@@ -95,7 +94,7 @@ namespace IngameScript
                 var st = s.State;
                 if (IsHomeCoop(st) && st.IsDisassembling && s.QueueEmpty
                     && st.Id != TrackedDisassembler && st.Id != unavailableAssembler)
-                    actions.Push(new CraftAction { Kind = CraftActionKind.RestoreAssembly, Assembler = st });
+                    Act(CraftActionKind.RestoreAssembly, st);
             }
             var released = ReconcileTracked(assemblers, nowSeconds);
             ledger.CollectKeys(keyScratch);
@@ -106,13 +105,13 @@ namespace IngameScript
                 var deficit = ledger.AssemblyDeficit(key);
                 if (deficit >= 1.0)
                 {
-                    if (ledger.Outgoing(key) > 0) heldAssembly.Push(key);
+                    if (ledger.Of(key).Outgoing > 0) HeldAssembly.Push(key);
                     else PlanAssembly(key, Math.Floor(deficit), facts, assemblers, unavailableAssembler);
                     continue;
                 }
                 var surplus = ledger.DisassemblySurplus(key);
                 if (surplus < 1.0) continue;
-                if (ledger.Incoming(key) > 0) heldDisassembly.Push(key);
+                if (ledger.Of(key).Incoming > 0) HeldDisassembly.Push(key);
                 else PlanDisassembly(key, Math.Floor(surplus), facts, assemblers, released, unavailableAssembler);
             }
             // A drained Coop no surplus wanted any more goes back to helping; the mark check turns its switch on.
@@ -121,6 +120,9 @@ namespace IngameScript
 
         static bool IsHomeCoop(IMarkedAssembler a) => a.Construct == 0 && a.Mark == AssemblerMark.Coop && a.CanCooperate;
 
+        void Act(CraftActionKind kind, IAssemblerState a, string item = null, string blueprint = null, double amount = 0) =>
+            Actions.Push(new CraftAction { Kind = kind, Assembler = a, Item = item, Blueprint = blueprint, Amount = amount });
+
         // Counted before the append, so the new units are known to sit behind everything already queued. They join
         // the blueprint's last entry: a Coop takes batches only from its Main's first entry and leaves that entry's
         // last unit, so a queue of small entries builds on the Main alone, and entries past the session's queue
@@ -128,8 +130,7 @@ namespace IngameScript
         // from that same entry.
         public void Append(IAssemblerState a, string key, string blueprint, double units, bool dry)
         {
-            double removable;
-            var before = Queued(a, blueprint, out removable);
+            var before = Queued(a, blueprint);
             a.Append(blueprint, units, lastEntry, dry);
             var c = Find(a.Id, blueprint);
             if (dry) return;
@@ -188,25 +189,24 @@ namespace IngameScript
                 var claim = claims[c];
                 IAssemblerState st = null;
                 foreach (var s in assemblers) if (s.State.Id == claim.Id) st = s.State;
-                double removable = 0;
-                var held = st == null ? 0 : Queued(st, claim.Blueprint, out removable);
+                var held = st == null ? 0 : Queued(st, claim.Blueprint);
                 Settle(claim, held);
                 if (claim.Id == whole) claim.Units = held;
                 if (claim.Units < 1) { claims.RemoveAt(c); continue; }
                 var excess = ledger.QueuedExcess(claim.Key, st.IsDisassembling);
                 // Runs before anything else is planned, so every action so far is an earlier claim's trim.
-                foreach (var a in actions) if (a.Item == claim.Key) excess -= a.Amount;
+                foreach (var a in Actions) if (a.Item == claim.Key) excess -= a.Amount;
                 var due = claim.Seen;
                 claim.Seen = excess >= 1 && (st.IsDisassembling || st.IsOperational);
                 var take = Math.Min(Math.Floor(excess), Math.Min(claim.Units, Math.Floor(removable)));
                 if (due && claim.Seen && take >= 1)
-                    actions.Push(new CraftAction { Kind = CraftActionKind.Trim, Assembler = st, Blueprint = claim.Blueprint, Amount = take, Item = claim.Key });
+                    Act(CraftActionKind.Trim, st, claim.Key, claim.Blueprint, take);
             }
         }
 
         // One trim can take the newest entry of the blueprint, less the unit in production. Re-read only for an
         // assembler holding SHEPHERD's own work, since the snapshot keeps a total.
-        double Queued(IAssemblerState a, string blueprint, out double removable)
+        double Queued(IAssemblerState a, string blueprint)
         {
             a.QueueInto(queueScratch);
             var total = 0.0;
@@ -240,7 +240,7 @@ namespace IngameScript
                 if (!st.IsDisassembling && IsHomeCoop(st))
                 {
                     if (!st.IsOperational) break;
-                    if (st.Cooperative) actions.Push(new CraftAction { Kind = CraftActionKind.StopCooperating, Assembler = st });
+                    if (st.Cooperative) Act(CraftActionKind.StopCooperating, st);
                     else if (s.QueueEmpty) drained = st;
                     return false;
                 }
@@ -254,15 +254,15 @@ namespace IngameScript
                         observedQueueAmount = s.QueueAmount;
                         queueProgressTime = nowSeconds;
                     }
-                    else if (nowSeconds - queueProgressTime >= StallSeconds)
+                    else if (nowSeconds - queueProgressTime >= 120)
                     {
-                        actions.Push(new CraftAction { Kind = CraftActionKind.ClearQueue, Assembler = st });
+                        Act(CraftActionKind.ClearQueue, st);
                         StalledQueueStatus = "clearing stalled disassembly queue on " + st.Name;
                         observedDisassembler = 0;
                     }
                     return false;
                 }
-                actions.Push(new CraftAction { Kind = CraftActionKind.RestoreAssembly, Assembler = st });
+                Act(CraftActionKind.RestoreAssembly, st);
                 TrackedDisassembler = 0;
                 observedDisassembler = 0;
                 return true;
@@ -342,8 +342,8 @@ namespace IngameScript
             {
                 string known;
                 var why = Why(assemblers);
-                if (why < NoAssembler || resolved || facts.TryBlueprint(key, out known)) unassigned[why].Push(key);
-                else needBlueprint.Push(key);
+                if (why < NoAssembler || resolved || facts.TryBlueprint(key, out known)) Unassigned[why].Push(key);
+                else NeedBlueprint.Push(key);
                 return;
             }
 
@@ -373,8 +373,7 @@ namespace IngameScript
                 cumulative += level * weight[i] - plannedLoad[i] - crewLoad[i];
                 var upTo = c == candidates.Count - 1 ? amount : Math.Min(amount, Math.Round(cumulative));
                 if (upTo <= given) continue;
-                actions.Push(new CraftAction
-                    { Kind = CraftActionKind.AppendAssembly, Assembler = assemblers[i].State, Blueprint = bp, Amount = upTo - given, Item = key });
+                Act(CraftActionKind.AppendAssembly, assemblers[i].State, key, bp, upTo - given);
                 plannedLoad[i] += upTo - given;
                 given = upTo;
             }
@@ -393,7 +392,7 @@ namespace IngameScript
                 foreach (var s in assemblers)
                     if (s.State.Id != unavailableAssembler && facts.TryResolveBlueprint(key, s.State.CanUse, out bp)) break;
             }
-            if (bp == null) { needBlueprint.Push(key); return; }
+            if (bp == null) { NeedBlueprint.Push(key); return; }
 
             if (TrackedDisassembler != 0)
             {
@@ -403,12 +402,12 @@ namespace IngameScript
                     if (st.Id != TrackedDisassembler || st.Id == unavailableAssembler) continue;
                     if (st == drained && homeHasMain && st.CanUse(bp))
                     {
-                        actions.Push(new CraftAction { Kind = CraftActionKind.SetDisassembly, Assembler = st, Item = key });
+                        Act(CraftActionKind.SetDisassembly, st, key);
                         drained = null;
                     }
                     else if (!st.IsDisassembling || !st.IsOperational || !(st.IsReceiver && st.Construct == 0 || IsHomeCoop(st) && homeHasMain)
                         || !st.CanUse(bp)) return;    // this surplus waits its turn
-                    actions.Push(new CraftAction { Kind = CraftActionKind.AppendDisassembly, Assembler = st, Blueprint = bp, Amount = amount, Item = key });
+                    Act(CraftActionKind.AppendDisassembly, st, key, bp, amount);
                     return;
                 }
                 return;
@@ -427,28 +426,26 @@ namespace IngameScript
             if (best >= 0)
             {
                 var coop = assemblers[best];
-                TrackedDisassembler = coop.State.Id;
                 if (!coop.QueueEmpty || coop.State.Cooperative)
                 {
-                    actions.Push(new CraftAction { Kind = CraftActionKind.StopCooperating, Assembler = coop.State, Item = key });
+                    TrackedDisassembler = coop.State.Id;
+                    Act(CraftActionKind.StopCooperating, coop.State, key);
                     return;
                 }
-                actions.Push(new CraftAction { Kind = CraftActionKind.SetDisassembly, Assembler = coop.State, Item = key });
-                actions.Push(new CraftAction { Kind = CraftActionKind.AppendDisassembly, Assembler = coop.State, Blueprint = bp, Amount = amount, Item = key });
-                return;
             }
-            for (var i = 0; i < assemblers.Count; i++)
-            {
-                var s = assemblers[i];
-                var st = s.State;
-                if (!s.QueueEmpty || !st.IsReceiver || st.Construct > 0 || !st.IsOperational || st.IsDisassembling || st.Id == unavailableAssembler || plannedLoad[i] > 0
-                    || best >= 0 && s.Speed <= assemblers[best].Speed || !st.CanUse(bp)) continue;
-                best = i;
-            }
-            if (best < 0) { unassigned[Disassembly + Why(assemblers)].Push(key); return; }
+            else
+                for (var i = 0; i < assemblers.Count; i++)
+                {
+                    var s = assemblers[i];
+                    var st = s.State;
+                    if (!s.QueueEmpty || !st.IsReceiver || st.Construct > 0 || !st.IsOperational || st.IsDisassembling || st.Id == unavailableAssembler || plannedLoad[i] > 0
+                        || best >= 0 && s.Speed <= assemblers[best].Speed || !st.CanUse(bp)) continue;
+                    best = i;
+                }
+            if (best < 0) { Unassigned[Disassembly + Why(assemblers)].Push(key); return; }
             var chosen = assemblers[best].State;
-            actions.Push(new CraftAction { Kind = CraftActionKind.SetDisassembly, Assembler = chosen, Item = key });
-            actions.Push(new CraftAction { Kind = CraftActionKind.AppendDisassembly, Assembler = chosen, Blueprint = bp, Amount = amount, Item = key });
+            Act(CraftActionKind.SetDisassembly, chosen, key);
+            Act(CraftActionKind.AppendDisassembly, chosen, key, bp, amount);
             TrackedDisassembler = chosen.Id;
         }
 

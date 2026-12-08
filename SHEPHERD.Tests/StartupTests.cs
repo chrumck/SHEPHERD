@@ -272,6 +272,37 @@ namespace SHEPHERD.Tests
             Assert.Equal(before, h.Frequency);
         }
 
+        // A login resumes a frozen grid with its sweep long overdue, and the minute after it stretches engine calls.
+        [Fact]
+        public void AGapRestartsTheBottleSweepInterval()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nbottleSweepMinutes=1\n");
+            h.AddTank("Tank", true);
+            h.TickUntil(() => h.Refills > 0);
+            h.Tick(50);
+            h.Pause(600.0);
+            h.Tick();
+            var refills = h.Refills;
+            var resumed = h.GameSeconds;
+            h.TickUntil(() => h.Refills > refills);
+            Assert.InRange(h.GameSeconds - resumed, 59.0, 130.0);
+        }
+
+        // A frozen grid waits at the rate its start left, Update1, so a booked gap swamped the rate shares.
+        [Fact]
+        public void AGapIsNoUptime()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nstartupSeconds=0\n");
+            h.Tick(5);
+            var stats = h.Program.Stats;
+            var window = stats.WindowSec;
+            var u1 = stats.RateSec[0];
+            h.Pause(1800.0);
+            h.Tick();
+            Assert.InRange(stats.WindowSec - window, 0.0, 1.0);
+            Assert.InRange(stats.RateSec[0] - u1, 0.0, 1.0);
+        }
+
         [Fact]
         public void RegularRunsLogNoGap()
         {

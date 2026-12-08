@@ -8,8 +8,7 @@ namespace IngameScript
     {
         public static string Hms(DateTime t) => P2(t.Hour) + ":" + P2(t.Minute) + ":" + P2(t.Second);
 
-        public static string HmsCentis(DateTime t) =>
-            P2(t.Hour) + ":" + P2(t.Minute) + ":" + P2(t.Second) + "." + P2(t.Millisecond / 10);
+        public static string HmsCentis(DateTime t) => Hms(t) + "." + P2(t.Millisecond / 10);
 
         static string P2(int n) => n < 10 ? "0" + n : n.ToString();
     }

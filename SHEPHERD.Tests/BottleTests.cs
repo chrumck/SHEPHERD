@@ -51,7 +51,7 @@ namespace SHEPHERD.Tests
 
         // A storage inventory: a source of bottles AND a return target, mirroring the live InventorySource. Commit
         // moves min(stack, target room) bottles, so a lift into a small tank is a partial (volume-capped) move.
-        sealed class Store : ISortSource, ICategoryAcceptor, IBinTarget
+        sealed class Store : CategoryAcceptor, ISortSource, IBinTarget
         {
             readonly Bin bin;
             public int RoomValue = int.MaxValue;      // storage is effectively unbounded unless a test caps it
@@ -59,7 +59,7 @@ namespace SHEPHERD.Tests
             int pending = -1;
             IBinTarget pendingTarget;
 
-            public Store(Bin b) { bin = b; }
+            public Store(Bin b) { bin = b; Label = "storage"; }
             public Bin Bin => bin;
             public int Room => RoomValue;
             public bool Blocked => BlockedValue;
@@ -72,9 +72,9 @@ namespace SHEPHERD.Tests
             public double AmountAt(int i) => bin.Stacks[i].Count;
             public bool ShouldDrain(int i) => true;
             public bool DemandOnly => false;
-            public bool IsSameAs(ICategoryAcceptor a) => ReferenceEquals(a, this);
-            public bool CanPlaceAt(int i, ICategoryAcceptor target) { Probes++; var b = target as IBinTarget; return b != null && b.Room > 0; }
-            public void Prepare(int i, ICategoryAcceptor target) { pending = i; pendingTarget = target as IBinTarget; }
+            public bool IsSameAs(CategoryAcceptor a) => ReferenceEquals(a, this);
+            public bool CanPlaceAt(int i, CategoryAcceptor target) { Probes++; var b = target as IBinTarget; return b != null && b.Room > 0; }
+            public void Prepare(int i, CategoryAcceptor target) { pending = i; pendingTarget = target as IBinTarget; }
             public int DryCommits;
             public CommitResult Commit(bool dry)
             {
@@ -90,15 +90,7 @@ namespace SHEPHERD.Tests
                 t.Bin.Add(move, st.Full);
                 return CommitResult.Moved;
             }
-            public IEnumerable<string> AcceptedCategories => new string[0];
-            public bool IsCatchAll => false;
-            public int Priority => 0;
-            public bool IsDemand => false;
-            public string Name { get; set; } = "storage";
-            public IMyInventory Inventory => null;
-            public bool Accepts(MyItemType type) => Room > 0;
-            public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-            public void CompleteTransfer(double amount, bool moved) { }
+            public override bool Accepts(MyItemType type) => Room > 0;
         }
 
         sealed class Tank : IBottleTank
@@ -114,7 +106,7 @@ namespace SHEPHERD.Tests
             {
                 Cap = cap; Gas = gas;
                 intake = new TankIntake(this, name);
-                contents = new Store(Inv) { Name = name };
+                contents = new Store(Inv) { Label = name };
             }
             public bool HasGas => Gas;
             public int DryRefills;
@@ -128,25 +120,17 @@ namespace SHEPHERD.Tests
                 Inv.Merge();
                 return had;
             }
-            public ICategoryAcceptor Intake => intake;
+            public CategoryAcceptor Intake => intake;
             public ISortSource Contents => contents;
 
-            sealed class TankIntake : ICategoryAcceptor, IBinTarget
+            sealed class TankIntake : CategoryAcceptor, IBinTarget
             {
                 readonly Tank t;
-                public TankIntake(Tank tank, string name) { t = tank; Name = name; }
+                public TankIntake(Tank tank, string name) { t = tank; Label = name; }
                 public Bin Bin => t.Inv;
                 public int Room => t.Gas ? t.Cap - t.Inv.Total() : 0;  // gasless → accepts nothing
                 public bool Blocked => false;
-                public IEnumerable<string> AcceptedCategories => new string[0];
-                public bool IsCatchAll => false;
-                public int Priority => 0;
-                public bool IsDemand => false;
-                public string Name { get; set; }
-                public IMyInventory Inventory => null;
-                public bool Accepts(MyItemType type) => Room > 0;
-                public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-                public void CompleteTransfer(double amount, bool moved) { }
+                public override bool Accepts(MyItemType type) => Room > 0;
             }
         }
 
@@ -278,9 +262,9 @@ namespace SHEPHERD.Tests
             var a = new Bin(); a.Add(15, false);
             var b = new Bin(); b.Add(25, false);
             var c = new Bin(); c.Add(8, false);
-            var sa = new Store(a) { Name = "A" };
-            var sb = new Store(b) { Name = "B" };
-            var sc = new Store(c) { Name = "C" };
+            var sa = new Store(a) { Label = "A" };
+            var sb = new Store(b) { Label = "B" };
+            var sc = new Store(c) { Label = "C" };
             var tank = new Tank("O2 Tank", 10, true);
 
             var job = new BottleJob(new List<ISortSource> { sa, sb, sc }, new List<IBottleTank> { tank }, 0);

@@ -33,8 +33,8 @@ Either of these marks SHEPHERD:
    script text contains `SHEPHERD` where the reader has the script text (the packed script's header comment names
    it). SHEPHERD adds any missing `[Settings]` key on its first save after a start or a reload, so a newly
    built PB has it within seconds of its first run.
-2. **A `[SHEPHERD]` status panel** whose line 1 has the shape in A3 (a block with a screen: a light with the tag
-   is a status light, which has no text).
+2. **A `[SHEPHERD]` status panel** whose line 1 has the shape in A3 (a block with a screen — on a block with
+   several, the screen its tag names, A4 — while a light with the tag is a status light, which has no text).
 
 The PB must also be on, built and powered for SHEPHERD to run. Whether it is doing its jobs is told by the status
 panel (A3), not by the PB.
@@ -57,7 +57,8 @@ jobs off, so another program can take those jobs over:
 | `autoUnloadShip` | false | | Unload docked ships' cargo whenever they are docked. **false: a ship's cargo is unloaded only by the `unloadShip` command** (A6), once. |
 
 With a fill % above 0, SHEPHERD turns off the conveyor auto-pull of each such machine on its own grid, so its fill
-amount holds.
+amount holds. With `bottleSweepMinutes` above 0, it turns off **Auto-Refill** on each gas tank it refills bottles in,
+and never turns it back on.
 
 **How a value is read.** A program reading these must read them the same way, or the two disagree about who does a
 job:
@@ -77,7 +78,8 @@ them into an empty Custom Data.
 
 ## A3. The `[SHEPHERD]` status panel
 
-The panel is one text block, drawn with `WriteText` in the Monospace font. Treat `\r\n` and `\n` alike, in the panel
+The panel is one text block, drawn with `WriteText` in the Monospace font, on screen 0 of its block, or on screen N
+when the tag is `[SHEPHERD.N]` (A4). Treat `\r\n` and `\n` alike, in the panel
 text and in the sample files.
 
 1. **Line 1** is `SHEPHERD <version> · <health word>`. The version is `MAJOR.MINOR.PATCH`, digits only, no `v`. The
@@ -119,10 +121,12 @@ A tag ends at the first `]`.
 | `[SHEPHERD-Off]` | never touched | |
 | `[SHEPHERD-Split]` | on a connector: SHEPHERD's reach ends there | |
 | `[SHEPHERD]`, `[SHEPHERD-DEBUG]`, `[SHEPHERD-LOG]` | | the status, profiler and log screens; `[SHEPHERD]` on a light makes a status light, never the status panel |
+| `[SHEPHERD-LIGHT]` | | a status light: a light's colour or a screen's background; the screen's text is left alone but turned black, so it may also carry a screen tag |
+| `….N` at the end of any tag, e.g. `[SHEPHERD-LOG.1]`, `[SHEPHERD:Ores.1]` | ignored | the screen of a block with several, counted from 0; default 0 |
 
 1. **Categories:** the built-ins are `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Consumables`, `Others`. Any
-   other token is a custom category. A category token must not contain `[`, `]` or `,`, nor end in `:#` and a number;
-   a pool name must not contain `[` or `]`.
+   other token is a custom category. A category token must not contain `[`, `]` or `,`, nor end in `:#` and a number
+   or in `.` and a number; a pool name must not contain `[` or `]`, nor end in `.` and a number.
 2. **Reach:** SHEPHERD manages its own construct and every construct joined to it over connected connectors, except
    past a connector tagged `[SHEPHERD-Split]` (either end of the pair).
 3. **Never managed:** weapons, parachute hatches and welders (they pull their own ammo, canvas and components), and
@@ -158,9 +162,9 @@ tag). One line per item:
       standing state.
    3. `All` gathers every unit of the item into the pool.
 3. **`docked=true`** is a pool setting, not an item: the pool lives on a docked ship.
-4. **Quotas add up across pools.** For each item, production aims at the sum of every pool's plain and `M` amounts,
-   making at most the sum of those that carry `A`, and disassembly holds back the sum of every pool's amounts (`L`
-   included).
+4. **Quotas add up across pools.** For each item that any pool's line marks `A`, production aims at the sum of every
+   pool's plain and `M` amounts, with or without `A`, keeping at most the sum of the `A` amounts queued at a time.
+   Disassembly holds back the sum of every pool's amounts (`L` included).
 5. A pool whose every line has `A` needs no container: it only drives production.
 6. **Production needs a `[SHEPHERD-Main]`** on the construct; without one, `A` lines are held and the panel says so.
 
@@ -191,6 +195,9 @@ Run with the PB's Run action and an argument (the player must own the PB):
 1. `learn` — enter learn mode; run it again to save and leave.
 2. `statsReset` — zero the `[SHEPHERD-DEBUG]` figures.
 3. `unloadShip` — unload every ship docked now, once; each is left alone again after one sort pass through its cargo.
+
+`learn` and `unloadShip` act only on the leading PB (B1). A standing-by PB does nothing with them and answers in its
+detail pane `standing by - run <command> on <PB name> on <grid name>`, naming the leader.
 
 ---
 
@@ -247,7 +254,7 @@ Several SHEPHERD PBs within each other's reach elect one leader; the rest stand 
 1. A PB draws only the **first** `[SHEPHERD]` panel on its own construct (its grid and everything joined to it by
    rotors, hinges and pistons), in the order the game lists blocks. Any other `[SHEPHERD]` panel there is not
    redrawn and keeps whatever it last showed. A light named `[SHEPHERD]` is not a panel: it neither counts as the
-   first nor stops a panel after it from being drawn.
+   first nor stops a panel after it from being drawn. Nor does a block without the screen its tag names (A4).
 2. The leader draws its construct's panel. A standing-by PB draws its own panel only when the leader is on another
    construct, ending with a line naming the leader: `<PB name> on <grid name> leads`. One whose leader shares its
    construct draws nothing.

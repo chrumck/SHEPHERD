@@ -695,6 +695,66 @@ namespace SHEPHERD.Tests
             Assert.Equal(Cadence.Working, p.NextCadence(true));
         }
 
+        // Lag in waves: the average clears the resume bar in a lull, but the park holds until a calm stretch has
+        // passed, and a fresh dip inside it restarts the stretch.
+        [Fact]
+        public void AParkOutlastsALullInTheLag()
+        {
+            const int calm = 30;
+            var p = new Pacer();
+            p.ParkCalmSec = calm;
+            Dips(p, Pacer.ParkDips);
+            var healthy = 0;
+            while (p.SimAvg <= Pacer.DefaultResumeSim && healthy++ < 1000) Observe(p, 0.0, 1.0, true, HealthySim);
+            Assert.True(healthy < calm);                       // the average alone would have resumed here
+            Assert.True(p.SimParked);
+            Observe(p, 0.0, 1.0, true, LaggedSim);             // the next wave
+            for (var i = 0; i < calm - 1; i++) Observe(p, 0.0, 1.0, true, HealthySim);
+            Assert.True(p.SimParked);
+            Assert.False(p.AllowHeavy);
+            for (var i = 0; i < 3 && p.SimParked; i++) Observe(p, 0.0, 1.0, true, HealthySim);
+            Assert.False(p.SimParked);
+            Assert.True(p.AllowHeavy);
+        }
+
+        [Fact]
+        public void ParkCalmZeroResumesOnTheAverageAlone()
+        {
+            var p = new Pacer();
+            p.ParkCalmSec = 0.0;
+            Dips(p, Pacer.ParkDips);
+            var observations = 0;
+            while (p.SimParked && observations++ < 1000)
+            {
+                Assert.True(p.SimAvg <= Pacer.DefaultResumeSim); // parked only until the average clears the bar
+                Observe(p, 0.0, 1.0, true, HealthySim);
+            }
+            Assert.False(p.SimParked);
+        }
+
+        // Parks that follow each other within a minute of a resume double the hold up to a cap; a quiet minute resets it.
+        [Fact]
+        public void ParkHoldDoublesWhileParksFollowCloselyAndResetsAfterAQuietMinute()
+        {
+            var p = new Pacer();
+            for (var n = 0; n <= Pacer.MaxParkDoublings + 1; n++)
+            {
+                Dips(p, Pacer.ParkDips);
+                Assert.True(p.SimParked);
+                var hold = Pacer.DefaultParkCalmSec * (1 << System.Math.Min(n, Pacer.MaxParkDoublings));
+                Assert.Equal(hold, p.ParkHoldSec);
+                var parked = 0;
+                while (p.SimParked && parked++ < 1000) Observe(p, 0.0, 1.0, true, HealthySim);
+                Assert.True(parked >= hold);
+                for (var i = 0; i < 10; i++) Observe(p, 0.0, 1.0, true, HealthySim);
+            }
+            Assert.False(p.SimParked);
+            for (var i = 0; i < 60; i++) Observe(p, 0.0, 1.0, true, HealthySim);
+            Dips(p, Pacer.ParkDips);
+            Assert.True(p.SimParked);
+            Assert.Equal(Pacer.DefaultParkCalmSec, p.ParkHoldSec);
+        }
+
         [Fact]
         public void SimHoveringBelowResumeBarStaysParked()
         {

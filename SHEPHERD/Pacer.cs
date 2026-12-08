@@ -16,8 +16,8 @@ namespace IngameScript
     //   * a three-stage sim park — the limiter charges each run ÷ sim with no server-side deferral, so under lag the
     //     one lever is fewer runs. Dips count within a sliding window, since a lone dip can be noise: the first is
     //     only noted, the second holds heavies and slows the cadence, the third parks. Resuming needs the sim
-    //     AVERAGE over a higher bar, so one good sample never resumes. Under real lag every window is a dip, so a
-    //     park lands in about three windows;
+    //     AVERAGE over a higher bar, so one good sample never resumes, and a calm stretch with no dip, since lag comes
+    //     in waves. Under real lag every window is a dip, so a park lands in about three windows;
     //   * a back-off on a breach while working — a run charged over the peak bar (ours or an external stall; the
     //     sandbox can't tell, nor see GC) opens a short de-cluster window, and a second breach inside it parks.
     //     Sub-breach runs are never offenses and are left alone. Its sim bar can confine it to lag; at 1 it is armed
@@ -27,24 +27,24 @@ namespace IngameScript
     //     yet a server may punish a few long runs close together from the first run. So two may land back to back,
     //     and a second inside the window holds heavies, at any sim, until the first has aged out;
     //   * dynamic cadence — fast only while a backlog drains, moderate otherwise, rare only under a safety park.
-    public class Pacer
+    public partial class Pacer
     {
         // Defaults match Destiny's limiter; [Settings] overrides them for another server.
         public const double DefaultPeakMs = 1.5;    // the limiter's per-run peak bar
         public const double DefaultParkSim = 0.75;
         public const double DefaultResumeSim = 0.8;
-        public const double DefaultBackoffSim = 1.0; // Destiny's limiter enforces at any sim speed
+        public const double DefaultBackoffSim = 1; // Destiny's limiter enforces at any sim speed
         const double BaseHoldSec = 0.15;     // min spacing after any heavy call (keeps heavies non-consecutive at Update1)
         const double HoldScalePerMs = 0.3;   // extra refractory per ms of the heavy call's measured cost
         // Far shorter than the limiter's offense grace: it already drops GC runs and debounces offenses, and a pulse
         // near the breach-recurrence interval resonates into a permanent U10 lock-in. Re-arms if a cluster recurs.
-        const double BreachBackoffSec = 2.0;
-        double breachMs = DefaultPeakMs;
-        double parkSim = DefaultParkSim;     // 0 = no sim park
-        double resumeSim = DefaultResumeSim; // a park resumes once the sim AVERAGE clears this
-        double backoffSim = DefaultBackoffSim; // the breach back-off arms only below this sim; 1 = at any sim
-        double spikeMs = DefaultSpikeMs;
-        double spikeWindowSec = DefaultSpikeWindowSec; // at most two spikes within this; 0 = no pacing
+        const double BreachBackoffSec = 2;
+        public double BreachMs = DefaultPeakMs;
+        public double ParkSim = DefaultParkSim;     // 0 = no sim park
+        public double ResumeSim = DefaultResumeSim; // a park resumes once the sim AVERAGE clears this
+        public double BackoffSim = DefaultBackoffSim; // the breach back-off arms only below this sim; 1 = at any sim
+        public double SpikeMs = DefaultSpikeMs;
+        public double SpikeWindowSec = DefaultSpikeWindowSec; // at most two spikes within this; 0 = no pacing
         // A tick with game/wall below this was absent, not slow (paused, alt-tabbed, saving): it carries no sim
         // information, and taken as one it would crater the average for tens of seconds or park on its own. Its
         // sample window is dropped whole; checked per tick so a freeze is caught at the same length whatever the window.
@@ -53,18 +53,26 @@ namespace IngameScript
         // short hitch is seen while it lasts. The cost: at a healthy sim one server tick ~30 ms late already reads as a
         // dip, and two in the sliding window go wary. From Update10 each tick is a sample.
         const double SimWindowSec = 0.1;
-        const double SimAvgTauSec = 12.0;    // the average's time constant: resume takes roughly this long of healthy sim
+        const double SimAvgTauSec = 12;    // the average's time constant: resume takes roughly this long of healthy sim
+        // Lag on a shared server comes in waves with healthy lulls between them, and runs in a lull are still
+        // stretched (a 23 ms transfer 0.4 s after the average resumed, a fresh park 21 s on). So a park waits out a calm
+        // stretch, short for an isolated hitch and doubling with each park that follows soon after another, as each
+        // resume into a lagging server risks an offense. Sampled sim-time only, so a pause neither ages nor resets it.
+        public const double DefaultParkCalmSec = 5;
+        public double ParkCalmSec = DefaultParkCalmSec; // 0 = no hold
+        const double ParkMemorySec = 60;   // the limiter forgets an offense after a minute
+        public const int MaxParkDoublings = 4;
         // Much shorter than the recurrence interval of isolated dips, so unrelated dips never chain toward a park.
         // Sliding: each dip refreshes it, and its expiry forgets all counted dips.
-        const double SimWaryWindowSec = 5.0;
+        const double SimWaryWindowSec = 5;
         public const int WaryDips = 2;       // dips within the window before heavies are held and the cadence slows
         public const int ParkDips = 3;       // dips within the window before the full park
         // Destiny punishes 3 runs over 10 ms within 10 s at any sim, from the first runs after a grid loads. Both
         // defaults keep a margin under that rule; the bar sits well above any steady-state run.
-        public const double DefaultSpikeMs = 8.0;
+        public const double DefaultSpikeMs = 8;
         public const double DefaultSpikeWindowSec = 10.5;
-        const double StandDownSec = 30.0;    // lets the limiter's offense window age out
-        const double CrashHoldSec = 2.0;     // so a crashing step can never fast-loop
+        const double StandDownSec = 30;    // lets the limiter's offense window age out
+        const double CrashHoldSec = 2;     // so a crashing step can never fast-loop
         const int MaxConsecutiveCrashes = 5; // with no clean run between, opens the breaker
 
         double holdSec;         // sim-time
@@ -77,6 +85,9 @@ namespace IngameScript
         int consecutiveCrashes;
         bool firedLastTick;     // its cost arrives as THIS tick's lastRunMs
         bool simParked;
+        double simCalmSec;      // sampled sim-time a park still waits for with no dip
+        int parkDoublings;
+        double unparkedSec = ParkMemorySec; // sim-time since the last resume
         double simWarySec;      // sim-time; expiry resets the dip count
         int simDipCount;
         double windowGame;      // game time toward the next sim sample
@@ -85,30 +96,18 @@ namespace IngameScript
         // The resume signal is a ratio of two EWMAs, game and wall smoothed separately: a mean of per-sample ratios
         // is biased, since quantization noise in a wall interval near the timer resolution cancels in a summed
         // denominator but not in a mean of ratios.
-        double simGameAvg = 1.0;
-        double simWallAvg = 1.0;
-        double simInstant = 1.0; // the newest usable sample; dropped windows leave it alone
+        double simGameAvg = 1;
+        double simWallAvg = 1;
+        double simInstant = 1; // the newest usable sample; dropped windows leave it alone
 
         public bool AllowHeavy;
 
-        public void SetBars(double peakMs, double parkBelowSim, double resumeAboveSim, double backoffBelowSim)
-        {
-            breachMs = peakMs;
-            parkSim = parkBelowSim;
-            resumeSim = resumeAboveSim;
-            backoffSim = backoffBelowSim;
-        }
-
-        public void SetSpike(double overMs, double windowSeconds)
-        {
-            spikeMs = overMs;
-            spikeWindowSec = windowSeconds;
-        }
-
         public bool SimParked => simParked;
 
+        public double ParkHoldSec => ParkCalmSec * (1 << parkDoublings);
+
         // The limiter's last warning came in: the next offense punishes the PB.
-        public bool StandingDown => standDownSec > 0.0;
+        public bool StandingDown => standDownSec > 0;
 
         public bool SimWary => simDipCount >= WaryDips && !simParked;
 
@@ -117,7 +116,7 @@ namespace IngameScript
         public double SimAvg => simGameAvg / simWallAvg;
 
         // A spike hold is running: no heavy call and no panel render, which can be a cold path too.
-        public bool Quiet => spikeSec > 0.0;
+        public bool Quiet => spikeSec > 0;
 
         // Runs over the spike bar; each one is worth a log line.
         public int Spikes;
@@ -141,34 +140,35 @@ namespace IngameScript
 
         // The routine per-heavy refractory is normal working, so it is excluded. Debug panel only: throttling is
         // common, so on the status LCD it would be noise.
-        public bool Throttled => backoffSec > 0.0 || standDownSec > 0.0 || spikeSec > 0.0 || simParked || simDipCount >= WaryDips;
+        public bool Throttled => backoffSec > 0 || standDownSec > 0 || spikeSec > 0 || simParked || simDipCount >= WaryDips;
 
         // Top of every tick. game ÷ wall over a sample window estimates the sim the limiter divides each run by; a tick
         // that closes no window leaves every sim decision as it was. While starting no dip counts: the limiter charges
         // nothing in its wall-clock startup allowance, so a park there only pushes the cold runs out of it.
         public void Observe(double lastRunMs, double dtSeconds, bool workPending, double wallSeconds, bool starting)
         {
-            if (SimWary) WaryTime += dtSeconds;
-            if (backoffSec > 0.0) BackoffTime += dtSeconds;
+            if (simDipCount >= WaryDips && !simParked) WaryTime += dtSeconds;
+            if (backoffSec > 0) BackoffTime += dtSeconds;
+            if (!simParked) unparkedSec += dtSeconds;
             holdSec = Age(holdSec, dtSeconds);
             backoffSec = Age(backoffSec, dtSeconds);
             standDownSec = Age(standDownSec, dtSeconds);
             // The server's rule counts on the wall clock; in game time, lag would stretch one window into minutes,
             // holding the cold runs past the startup allowance.
-            var wallStep = wallSeconds > 0.0 ? wallSeconds : 0.0;
+            var wallStep = wallSeconds > 0 ? wallSeconds : 0;
             spikeSec = Age(spikeSec, wallStep);
             simWarySec = Age(simWarySec, dtSeconds);
-            if (simWarySec <= 0.0) simDipCount = 0;
+            if (simWarySec <= 0) simDipCount = 0;
 
             // A dropped window (see SimFloor) or a backwards clock moves no average, counts no dip and resumes no park.
             // Nor does a window holding one of our own spikes: a cold path's tens of ms stretch its wall time into a
             // dip of our own making.
             var game = 0.0;
             var wall = 0.0;
-            if (lastRunMs > spikeMs) windowSpiked = true;
-            if (wallSeconds < 0.0 || wallSeconds > 0.0 && dtSeconds / wallSeconds < SimFloor)
+            if (lastRunMs > SpikeMs) windowSpiked = true;
+            if (wallSeconds < 0 || wallSeconds > 0 && dtSeconds / wallSeconds < SimFloor)
             {
-                windowGame = windowWall = 0.0;
+                windowGame = windowWall = 0;
                 windowSpiked = false;
             }
             else
@@ -181,18 +181,19 @@ namespace IngameScript
                         game = windowGame;
                         wall = windowWall;
                     }
-                    windowGame = windowWall = 0.0;
+                    windowGame = windowWall = 0;
                     windowSpiked = false;
                 }
             }
-            if (wall > 0.0)
+            if (wall > 0)
             {
                 var simEstimate = game / wall;
                 simInstant = simEstimate;
                 var blend = game / (SimAvgTauSec + game);
                 simGameAvg += (game - simGameAvg) * blend;
                 simWallAvg += (wall - simWallAvg) * blend;
-                if (simEstimate < parkSim && !starting)
+                simCalmSec -= game;
+                if (simEstimate < ParkSim && !starting)
                 {
                     if (++simDipCount == WaryDips && !simParked) Waries++;
                     simWarySec = SimWaryWindowSec;
@@ -200,44 +201,53 @@ namespace IngameScript
                     {
                         // Seed the averages at the dip: the pre-dip history would resume us at once, and recovery
                         // must be shown from the dip onward.
-                        if (!simParked) { simGameAvg = simEstimate; simWallAvg = 1.0; }
+                        if (!simParked)
+                        {
+                            simGameAvg = simEstimate;
+                            simWallAvg = 1;
+                            parkDoublings = unparkedSec >= ParkMemorySec ? 0 : parkDoublings < MaxParkDoublings ? parkDoublings + 1 : MaxParkDoublings;
+                        }
                         simParked = true;
+                        simCalmSec = ParkHoldSec;
                     }
                 }
-                else if (SimAvg > resumeSim) simParked = false;
+                else if (simParked && SimAvg > ResumeSim && simCalmSec <= 0)
+                {
+                    simParked = false;
+                    unparkedSec = 0;
+                }
             }
 
             // Past the spike bar the cost is a cold path, not the network, and spike pacing spaces it; scaling the
             // refractory by it would push the next cold path past the limiter's startup allowance.
-            if (firedLastTick) holdSec = Higher(holdSec, BaseHoldSec + (lastRunMs < spikeMs ? lastRunMs : spikeMs) * HoldScalePerMs);
+            if (firedLastTick) holdSec = Higher(holdSec, BaseHoldSec + (lastRunMs < SpikeMs ? lastRunMs : SpikeMs) * HoldScalePerMs);
             // Idle breaches are excluded: a pause while parked is noise, not deferrable work. Either sim reading below
             // the back-off bar counts — the instant sees a lag onset first, the average an unfinished recovery. A bar
             // of 1 is checked outright, since an unclamped sample can read over 1 at full speed. The run is charged
             // ÷ the lower reading, capped at 1, as the limiter divides by sim.
             var sim = simInstant < SimAvg ? simInstant : SimAvg;
-            if (workPending && lastRunMs > breachMs * (sim < 1.0 ? sim : 1.0)
-                && (backoffSim >= 1.0 || simInstant < backoffSim || SimAvg < backoffSim)) ArmBackoff();
+            sim = sim < 1 ? sim : 1;
+            // A fresh engagement opens a new window; a second breach inside it escalates from Recovering to Parked.
+            if (workPending && lastRunMs > BreachMs * sim
+                && (BackoffSim >= 1 || simInstant < BackoffSim || SimAvg < BackoffSim))
+            {
+                if (backoffSec <= 0) { Backoffs++; windowBreaches = 0; }
+                if (++windowBreaches == 2) Escalations++;
+                backoffSec = Higher(backoffSec, BreachBackoffSec);
+            }
 
             clock += wallStep;
             // Charged like the breach: a server dividing by sim counts a short run under deep lag as a long one.
-            if (lastRunMs > spikeMs * (sim < 1.0 ? sim : 1.0))
+            if (lastRunMs > SpikeMs * sim)
             {
                 Spikes++;
                 // Two spikes inside the window: hold until the older is out of it, so a third can't join them.
-                if (clock - lastSpikeAt < spikeWindowSec) spikeSec = lastSpikeAt + spikeWindowSec - clock;
+                if (clock - lastSpikeAt < SpikeWindowSec) spikeSec = lastSpikeAt + SpikeWindowSec - clock;
                 lastSpikeAt = clock;
             }
 
             firedLastTick = false;
-            AllowHeavy = !simParked && simDipCount < WaryDips && holdSec <= 0.0 && backoffSec <= 0.0 && standDownSec <= 0.0 && spikeSec <= 0.0;
-        }
-
-        // A fresh engagement opens a new window; a second breach inside it escalates from Recovering to Parked.
-        void ArmBackoff()
-        {
-            if (backoffSec <= 0.0) { Backoffs++; windowBreaches = 0; }
-            if (++windowBreaches == 2) Escalations++;
-            backoffSec = Higher(backoffSec, BreachBackoffSec);
+            AllowHeavy = !simParked && simDipCount < WaryDips && holdSec <= 0 && backoffSec <= 0 && standDownSec <= 0 && spikeSec <= 0;
         }
 
         // Idle is frequent enough that a trickle of moves and background discovery advance in seconds with no cadence
@@ -247,8 +257,8 @@ namespace IngameScript
             if (Halted || simParked) return Cadence.Parked;
             // These holds only keep heavies back, so they wake at U10: cheap runs flush a slow run out of the limiter's
             // rolling average in seconds, where at U100 it lingers over a minute and can draw an average offense.
-            if (standDownSec > 0.0 || spikeSec > 0.0) return Cadence.Recovering;
-            if (backoffSec > 0.0) return windowBreaches >= 2 ? Cadence.Parked : Cadence.Recovering;
+            if (standDownSec > 0 || spikeSec > 0) return Cadence.Recovering;
+            if (backoffSec > 0) return windowBreaches >= 2 ? Cadence.Parked : Cadence.Recovering;
             if (simDipCount >= WaryDips) return Cadence.Recovering;
             return backlog ? Cadence.Working : Cadence.Idle;
         }
@@ -283,14 +293,11 @@ namespace IngameScript
         // Measurement counters only; the control timers are untouched.
         public void ResetCounters()
         {
-            Backoffs = 0;
-            Escalations = 0;
-            Waries = 0;
-            WaryTime = 0.0;
-            BackoffTime = 0.0;
+            Backoffs = Escalations = Waries = 0;
+            WaryTime = BackoffTime = 0;
         }
 
-        static double Age(double remaining, double dt) => remaining > dt ? remaining - dt : 0.0;
+        static double Age(double remaining, double dt) => remaining > dt ? remaining - dt : 0;
         static double Higher(double a, double b) => a > b ? a : b;
     }
 }

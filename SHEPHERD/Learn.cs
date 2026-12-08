@@ -21,8 +21,8 @@ namespace IngameScript
         // Pools taught by at least one container on our own construct — the rest live on docked ships.
         readonly HashSet<string> taughtAtHome = new HashSet<string>();
         // Inner collections handed back by Begin, so a sweep every few seconds reuses rather than reallocates them.
-        readonly List<List<string>> spareTokens = new List<List<string>>();
-        readonly List<Dictionary<string, double>> spareCounts = new List<Dictionary<string, double>>();
+        readonly Stack<List<string>> spareTokens = new Stack<List<string>>();
+        readonly Stack<Dictionary<string, double>> spareCounts = new Stack<Dictionary<string, double>>();
         readonly List<string> keys = new List<string>();
         readonly List<string> pools = new List<string>();
         readonly List<string> conflicts = new List<string>();
@@ -50,11 +50,7 @@ namespace IngameScript
         {
             if (token == builtIn) atBuiltIn.Push(key);
             List<string> tokens;
-            if (!placed.Get(key, out tokens))
-            {
-                tokens = Take(spareTokens) ?? new List<string>();
-                placed[key] = tokens;
-            }
+            if (!placed.Get(key, out tokens)) placed[key] = tokens = spareTokens.Count > 0 ? spareTokens.Pop() : new List<string>();
             if (!tokens.Contains(token)) tokens.Push(token);
         }
 
@@ -62,11 +58,7 @@ namespace IngameScript
         {
             if (!docked) taughtAtHome.Push(pool);
             Dictionary<string, double> counts;
-            if (!stocked.Get(pool, out counts))
-            {
-                counts = Take(spareCounts) ?? new Dictionary<string, double>();
-                stocked[pool] = counts;
-            }
+            if (!stocked.Get(pool, out counts)) stocked[pool] = counts = spareCounts.Count > 0 ? spareCounts.Pop() : new Dictionary<string, double>();
             double have;
             counts[key] = (counts.Get(key, out have) ? have : 0.0) + amount;
         }
@@ -87,7 +79,7 @@ namespace IngameScript
                 // An item in two categories — its own built-in included — is ambiguous, so it teaches nothing until
                 // every stack of it sits in one.
                 if (tokens.Count > 1) { conflicts.Push("conflict " + key + ": " + string.Join(", ", tokens)); continue; }
-                if (atBuiltIn.Contains(key) || current.TryGet(key, out was) && was == tokens[0]) continue;
+                if (atBuiltIn.Contains(key) || current.Entries.Get(key, out was) && was == tokens[0]) continue;
                 CategorySets.Push(new KeyValuePair<string, string>(key, tokens[0]));
                 Lines.Push("learn " + key + " -> " + tokens[0]);
             }
@@ -95,7 +87,7 @@ namespace IngameScript
             Sorted(atBuiltIn, keys);
             foreach (var key in keys)
             {
-                if (placed[key].Count > 1 || !current.TryGet(key, out was)) continue;
+                if (placed[key].Count > 1 || !current.Entries.Get(key, out was)) continue;
                 CategoryRemovals.Push(key);
                 Lines.Push("learn " + key + " -> built-in");
             }
@@ -117,8 +109,8 @@ namespace IngameScript
                 {
                     var amount = stocked[pool][key];
                     // A new key is a plain (exact) line; its stand-in target of -1 can never equal a learned amount.
-                    var q = new Quota { Mode = QuotaMode.Exact, Target = -1 };
-                    if (known != null && !known.TryGetQuota(key, out q)) q = new Quota { Mode = QuotaMode.Exact, Target = -1 };
+                    Quota q;
+                    if (known == null || !known.Quotas.Get(key, out q)) q = new Quota { Target = -1 };
                     var value = q.WithAmount(amount);
                     // An amount the line already allows teaches nothing: M is a floor, so more is fine, and L a
                     // ceiling, so less is.
@@ -136,15 +128,7 @@ namespace IngameScript
         public void Apply(CategoryOverrides overrides)
         {
             foreach (var pair in CategorySets) overrides.Set(pair.Key, pair.Value);
-            foreach (var key in CategoryRemovals) overrides.Remove(key);
-        }
-
-        static T Take<T>(List<T> spare) where T : class
-        {
-            if (spare.Count == 0) return null;
-            var last = spare[spare.Count - 1];
-            spare.RemoveAt(spare.Count - 1);
-            return last;
+            foreach (var key in CategoryRemovals) overrides.Entries.Remove(key);
         }
 
         // Sorted, so the preview doesn't reorder itself from sweep to sweep.

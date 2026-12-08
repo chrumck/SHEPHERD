@@ -10,25 +10,19 @@ namespace SHEPHERD.Tests
     {
         // A routing target whose Accepts flag drives Source.CanPlaceAt, so tests can force containers that route
         // but won't take the item (near-full or type-filtered — the case a bare volume check would miss).
-        sealed class Target : ICategoryAcceptor
+        // IsDemand set makes it a MachineFeed-like target: routes first, pulls already-placed stacks.
+        sealed class Target : CategoryAcceptor
         {
-            readonly List<string> cats = new List<string>();
             public Target(bool accepts, bool catchAll, params string[] categories)
             {
                 CanAccept = accepts;
                 IsCatchAll = catchAll;
+                var cats = new List<string>();
                 if (categories != null) cats.AddRange(categories);
+                AcceptedCategories = cats;
             }
-            public IEnumerable<string> AcceptedCategories => cats;
-            public bool IsCatchAll { get; private set; }
-            public int Priority { get; set; }
-            public bool IsDemand { get; set; }   // a MachineFeed-like target when set: routes first, pulls already-placed stacks
             public bool CanAccept { get; set; }
-            public string Name { get; set; }
-            public IMyInventory Inventory => null;
-            public bool Accepts(MyItemType type) => CanAccept;
-            public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-            public void CompleteTransfer(double amount, bool moved) { }
+            public override bool Accepts(MyItemType type) => CanAccept;
         }
 
         // A fake inventory of stacks (one category string each). Prepare captures the pending move and Commit
@@ -37,17 +31,17 @@ namespace SHEPHERD.Tests
         sealed class Source : ISortSource
         {
             public readonly List<string> Stacks = new List<string>();
-            public readonly HashSet<ICategoryAcceptor> Own = new HashSet<ICategoryAcceptor>();
+            public readonly HashSet<CategoryAcceptor> Own = new HashSet<CategoryAcceptor>();
             // Categories this source keeps (ShouldDrain=false) — models a machine's legitimate contents. Empty by
             // default, so an ordinary source drains everything (existing behavior). Value-based, so it stays correct
             // as Commit removes drained stacks and shifts indices.
             public readonly HashSet<string> Keep = new HashSet<string>();
             public readonly List<string> Moved = new List<string>();
             public readonly List<int> MovedIndex = new List<int>();
-            public readonly List<ICategoryAcceptor> MovedTo = new List<ICategoryAcceptor>();
+            public readonly List<CategoryAcceptor> MovedTo = new List<CategoryAcceptor>();
             public int Refreshes;
             int pendingIndex = -1;
-            ICategoryAcceptor pendingTarget;
+            CategoryAcceptor pendingTarget;
 
             public Source(params string[] stacks) { if (stacks != null) Stacks.AddRange(stacks); }
 
@@ -61,9 +55,9 @@ namespace SHEPHERD.Tests
             public double AmountAt(int index) => 1;
             public bool ShouldDrain(int index) => !Keep.Contains(Stacks[index]);
             public bool DemandOnly { get; set; }
-            public bool IsSameAs(ICategoryAcceptor acceptor) => Own.Contains(acceptor);
-            public bool CanPlaceAt(int index, ICategoryAcceptor target) => ((Target)target).CanAccept;
-            public void Prepare(int index, ICategoryAcceptor target) { pendingIndex = index; pendingTarget = target; }
+            public bool IsSameAs(CategoryAcceptor acceptor) => Own.Contains(acceptor);
+            public bool CanPlaceAt(int index, CategoryAcceptor target) => ((Target)target).CanAccept;
+            public void Prepare(int index, CategoryAcceptor target) { pendingIndex = index; pendingTarget = target; }
             public int DryCommits;
             public CommitResult Commit(bool dry)
             {
@@ -82,7 +76,7 @@ namespace SHEPHERD.Tests
         // the rest — the case B-1.2's revisit-on-moved resolves within one cycle. Chunk caps how much one commit
         // moves even when Room remains (models a target that keeps accepting but drains slowly); Reachable=false
         // models an unreachable target that reports room yet moves nothing (CanItemsBeAdded yes, transfer no).
-        sealed class Cap : ICategoryAcceptor
+        sealed class Cap : CategoryAcceptor
         {
             readonly List<string> cats = new List<string>();
             public int Room;
@@ -93,16 +87,9 @@ namespace SHEPHERD.Tests
                 Room = room;
                 IsCatchAll = catchAll;
                 if (categories != null) cats.AddRange(categories);
+                AcceptedCategories = cats;
             }
-            public IEnumerable<string> AcceptedCategories => cats;
-            public bool IsCatchAll { get; private set; }
-            public int Priority { get; set; }
-            public bool IsDemand { get; set; }
-            public string Name { get; set; }
-            public IMyInventory Inventory => null;
-            public bool Accepts(MyItemType type) => Room > 0;
-            public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-            public void CompleteTransfer(double amount, bool moved) { }
+            public override bool Accepts(MyItemType type) => Room > 0;
         }
 
         // A fake inventory of (category, quantity) stacks whose Commit does real partial moves against a Cap's
@@ -114,7 +101,7 @@ namespace SHEPHERD.Tests
             readonly List<string> cats = new List<string>();
             readonly List<int> qtys = new List<int>();
             public readonly List<int> PreparedIndices = new List<int>();
-            public readonly List<ICategoryAcceptor> MovedTo = new List<ICategoryAcceptor>();
+            public readonly List<CategoryAcceptor> MovedTo = new List<CategoryAcceptor>();
             public readonly List<int> MovedQty = new List<int>();
             int pendingIndex = -1;
             Cap pendingTarget;
@@ -128,9 +115,9 @@ namespace SHEPHERD.Tests
             public double AmountAt(int index) => qtys[index];
             public bool DemandOnly => false;
             public bool ShouldDrain(int index) => true;
-            public bool IsSameAs(ICategoryAcceptor acceptor) => false;
-            public bool CanPlaceAt(int index, ICategoryAcceptor target) => ((Cap)target).Room > 0;
-            public void Prepare(int index, ICategoryAcceptor target)
+            public bool IsSameAs(CategoryAcceptor acceptor) => false;
+            public bool CanPlaceAt(int index, CategoryAcceptor target) => ((Cap)target).Room > 0;
+            public void Prepare(int index, CategoryAcceptor target)
             {
                 pendingIndex = index;
                 pendingTarget = (Cap)target;
@@ -164,7 +151,7 @@ namespace SHEPHERD.Tests
         }
 
         static List<ISortSource> Sources(params ISortSource[] s) => new List<ISortSource>(s);
-        static RoutingIndex Route(params ICategoryAcceptor[] acceptors) => new RoutingIndex(acceptors);
+        static RoutingIndex Route(params CategoryAcceptor[] acceptors) => new RoutingIndex(acceptors);
 
         // One placement spans two Step()s (find then commit); drive both and return the terminal step, so tests
         // that care about "one logical move" stay readable. A Found is always followed by a Moved.
@@ -224,9 +211,9 @@ namespace SHEPHERD.Tests
             public double AmountAt(int index) => 1;
             public bool DemandOnly => false;
             public bool ShouldDrain(int index) => true;
-            public bool IsSameAs(ICategoryAcceptor acceptor) => false;
-            public bool CanPlaceAt(int index, ICategoryAcceptor target) => ((Target)target).CanAccept;
-            public void Prepare(int index, ICategoryAcceptor target) { pendingIndex = index; }
+            public bool IsSameAs(CategoryAcceptor acceptor) => false;
+            public bool CanPlaceAt(int index, CategoryAcceptor target) => ((Target)target).CanAccept;
+            public void Prepare(int index, CategoryAcceptor target) { pendingIndex = index; }
             public CommitResult Commit(bool dry)
             {
                 if (dry) return CommitResult.ItemGone;
@@ -258,7 +245,7 @@ namespace SHEPHERD.Tests
         [Fact]
         public void ADryStackDrawsTheBudgetByItsRoute()
         {
-            var targets = new List<ICategoryAcceptor>();
+            var targets = new List<CategoryAcceptor>();
             for (var i = 0; i < 150; i++) targets.Add(new Target(true, false, Categories.Ores));
             var src = new Source();
             for (var i = 0; i < 20; i++) src.Stacks.Add(Categories.Ores);
@@ -385,7 +372,7 @@ namespace SHEPHERD.Tests
             var job = new SortJob(Sources(src), Route(iceBox, gen), 0);
 
             DriveToDone(job);
-            Assert.Equal(new ICategoryAcceptor[] { gen }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { gen }, src.MovedTo);
             Assert.Empty(job.NoRouteCategories);
         }
 
@@ -410,7 +397,7 @@ namespace SHEPHERD.Tests
             var job = new SortJob(Sources(src), Route(box, reactor), 0);
 
             DriveToDone(job);
-            Assert.Equal(new ICategoryAcceptor[] { reactor }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { reactor }, src.MovedTo);
         }
 
         [Fact]
@@ -448,7 +435,7 @@ namespace SHEPHERD.Tests
             var job = new SortJob(Sources(src), Route(gen), 0);
 
             DriveToDone(job);
-            Assert.Equal(new ICategoryAcceptor[] { gen }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { gen }, src.MovedTo);
             Assert.Equal(new[] { "Ice" }, job.NoRouteCategories);
         }
 
@@ -603,7 +590,7 @@ namespace SHEPHERD.Tests
             Assert.Equal(StepResult.Moved, StepOnce(job));   // revisit the SAME stack → find B + commit 6
             Assert.Equal(StepResult.Done, StepOnce(job));
 
-            Assert.Equal(new ICategoryAcceptor[] { a, b }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { a, b }, src.MovedTo);
             Assert.Equal(new[] { 4, 6 }, src.MovedQty);
             Assert.Equal(new[] { 0, 0 }, src.PreparedIndices); // both prepares are the one stack — a revisit, not an advance
         }
@@ -622,7 +609,7 @@ namespace SHEPHERD.Tests
 
             StepOnce(job); // reverse walk: one capped ore chunk (index 1)
             StepOnce(job); // must be the ingot sibling (index 0), NOT a second ore chunk
-            Assert.Equal(new ICategoryAcceptor[] { chunker, ingots }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { chunker, ingots }, src.MovedTo);
         }
 
         [Fact]
@@ -725,7 +712,7 @@ namespace SHEPHERD.Tests
             var job = new SortJob(Sources(src), Route(catchAll, oreBox), 0);
 
             DriveToDone(job);
-            Assert.Equal(new ICategoryAcceptor[] { oreBox }, src.MovedTo);
+            Assert.Equal(new CategoryAcceptor[] { oreBox }, src.MovedTo);
         }
 
         [Fact]
@@ -788,7 +775,7 @@ namespace SHEPHERD.Tests
             // A transfer that moves nothing (unreachable target — reports room but the conveyor call fails) is a
             // Stalled, distinct from a Moved, so the scheduler counts no progress (§11 anti-thrash: a stall-only
             // cycle parks at idle instead of hammering the dead target at the fast cadence).
-            var unreachable = new Cap(1000, false, Categories.Ores) { Reachable = false, Name = "DeadBox" };
+            var unreachable = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
             var src = new QtySource().Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(unreachable), 0);
 
@@ -803,7 +790,7 @@ namespace SHEPHERD.Tests
             // With a single (dead) acceptor, a stall exhausts the candidate list for that stack, so the sort then
             // advances to the next stack — no livelock. Two ore stacks, one dead container: each stack is tried
             // once (reverse walk: index 1 then index 0), stalls, and nothing moves.
-            var unreachable = new Cap(1000, false, Categories.Ores) { Reachable = false, Name = "DeadBox" };
+            var unreachable = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
             var src = new QtySource().Add(Categories.Ores, 5).Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(unreachable), 0);
 
@@ -818,8 +805,8 @@ namespace SHEPHERD.Tests
             // §11 correctness: a stack whose top-ranked acceptor is unreachable (reports room, transfer fails) is
             // spilled past to the next reachable candidate the SAME cycle, instead of being abandoned to the dead
             // container every cycle. The dead box ranks first (priority 5); the good box (priority 0) still gets it.
-            var dead = new Cap(1000, false, Categories.Ores) { Priority = 5, Reachable = false, Name = "DeadBox" };
-            var good = new Cap(1000, false, Categories.Ores) { Priority = 0, Name = "GoodBox" };
+            var dead = new Cap(1000, false, Categories.Ores) { Priority = 5, Reachable = false, Label = "DeadBox" };
+            var good = new Cap(1000, false, Categories.Ores) { Priority = 0, Label = "GoodBox" };
             var src = new QtySource().Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(dead, good), 0);
 
@@ -838,7 +825,7 @@ namespace SHEPHERD.Tests
         {
             // §11 diagnostic: a dead container that reports room but never accepts a transfer is recorded once
             // (deduped, though two ore stacks both hit it), carrying its name + category for Program's log line.
-            var dead = new Cap(1000, false, Categories.Ores) { Reachable = false, Name = "DeadBox" };
+            var dead = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
             var src = new QtySource().Add(Categories.Ores, 5).Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(dead), 0);
 
@@ -853,7 +840,7 @@ namespace SHEPHERD.Tests
         {
             // Commit moves by item id; a stack another machine grabbed between the find and commit ticks moves
             // nothing. That is an ordinary race, not a conveyor fault — no "can't reach" diagnostic.
-            var good = new Cap(1000, false, Categories.Ores) { Name = "GoodBox" };
+            var good = new Cap(1000, false, Categories.Ores) { Label = "GoodBox" };
             var src = new QtySource().Add(Categories.Ores, 5);
             src.VanishOnCommit = true;
             var job = new SortJob(Sources(src), Route(good), 0);
@@ -870,8 +857,8 @@ namespace SHEPHERD.Tests
         {
             // Room verified at find time can be gone by commit time. The stack spills to the next candidate the
             // same cycle (as any failed commit does) but a merely-full container earns no "can't reach" warning.
-            var filling = new Cap(1000, false, Categories.Ores) { Priority = 5, Name = "FillingBox" };
-            var good = new Cap(1000, false, Categories.Ores) { Name = "GoodBox" };
+            var filling = new Cap(1000, false, Categories.Ores) { Priority = 5, Label = "FillingBox" };
+            var good = new Cap(1000, false, Categories.Ores) { Label = "GoodBox" };
             var src = new QtySource().Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(filling, good), 0);
 
@@ -887,7 +874,7 @@ namespace SHEPHERD.Tests
         [Fact]
         public void ReachableTargetRecordsNoUnreachable()
         {
-            var good = new Cap(1000, false, Categories.Ores) { Name = "GoodBox" };
+            var good = new Cap(1000, false, Categories.Ores) { Label = "GoodBox" };
             var src = new QtySource().Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(good), 0);
 

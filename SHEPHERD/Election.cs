@@ -7,10 +7,10 @@ namespace IngameScript
     // paused game expires nobody.
     public class PeerElection
     {
-        public const double LeadHeartbeatSeconds = 2.0;
+        public const double LeadHeartbeatSeconds = 2;
         // About three beats even at the parked cadence, whose slow wakes stretch the interval, so a peer must miss
         // more than one wake-rounded beat before it is given up on.
-        public const double LeadStaleSeconds = 10.0;
+        public const double LeadStaleSeconds = 10;
 
         class Peer
         {
@@ -49,14 +49,12 @@ namespace IngameScript
             return fresh;
         }
 
-        // The label of the best live peer that outranks us, or null when we lead.
-        public string Leader(long self, long selfRank, double now)
+        // The label of the best live peer that outranks us, or null when we lead. The best starts as ourselves.
+        public string Leader(long bestAddress, long bestRank, double now)
         {
             stale.Empty();
             string leader = null;
             LeaderOnOurConstruct = false;
-            var bestRank = selfRank;
-            var bestAddress = self;
             foreach (var pair in peers)
             {
                 var p = pair.Value;

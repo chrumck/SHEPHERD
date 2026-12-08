@@ -14,33 +14,29 @@ namespace IngameScript
     public class ProductionFacts
     {
         // Most vanilla blueprints follow a convention resolved live (blueprint == item subtype, or + "Component"), so
-        // only the exceptions are baked, from the game's Blueprints.sbc. Entry: <typeCode><itemSubtype>;<digits>[;<name>]
-        // for blueprint "Position<digits>_<name>"; <name> defaults to the subtype less a trailing "Item".
+        // only the exceptions are baked, from the game's Blueprints.sbc. Entry: [<type>/]<name>[;<n>[;<blueprint name>]]
+        // for item "<type>/<name>" (a PhysicalGunObject's subtype adds "Item") and blueprint "Position<n, 4 digits>_" +
+        // the blueprint name, by default <name>. The type carries over from the entry before; n defaults to its n + 10.
         const string BakedBlueprints =
-            "KCanvas;0040|CMedkit;0021|CPowerkit;0022|DDatapad;0030|OOxygenBottle;0010|GHydrogenBottle;0020"
-            + "|PFlareGunItem;0000|AFlareClip;0000;FlareGunMagazine|AFireworksBoxBlue;0060|AFireworksBoxGreen;0061"
-            + "|AFireworksBoxRed;0062|AFireworksBoxYellow;0063|AFireworksBoxPink;0064|AFireworksBoxRainbow;0065"
-            + "|PSemiAutoPistolItem;0010|PFullAutoPistolItem;0020|PElitePistolItem;0030;EliteAutoPistol"
-            + "|PAutomaticRifleItem;0040|PRapidFireAutomaticRifleItem;0050|PPreciseAutomaticRifleItem;0060"
-            + "|PUltimateAutomaticRifleItem;0070|PBasicHandHeldLauncherItem;0080|PAdvancedHandHeldLauncherItem;0090"
-            + "|PAngleGrinderItem;0010|PAngleGrinder2Item;0020|PAngleGrinder3Item;0030|PAngleGrinder4Item;0040"
-            + "|PHandDrillItem;0050|PHandDrill2Item;0060|PHandDrill3Item;0070|PHandDrill4Item;0080"
-            + "|PWelderItem;0090|PWelder2Item;0100|PWelder3Item;0110|PWelder4Item;0120"
-            + "|ASemiAutoPistolMagazine;0010|AFullAutoPistolMagazine;0020|AElitePistolMagazine;0030"
-            + "|AAutomaticRifleGun_Mag_20rd;0040|ARapidFireAutomaticRifleGun_Mag_50rd;0050"
-            + "|APreciseAutomaticRifleGun_Mag_5rd;0060|AUltimateAutomaticRifleGun_Mag_30rd;0070"
-            + "|ANATO_25x184mm;0080;NATO_25x184mmMagazine|AAutocannonClip;0090|AMissile200mm;0100"
-            + "|AMediumCalibreAmmo;0110|ALargeCalibreAmmo;0120|ASmallRailgunAmmo;0130|ALargeRailgunAmmo;0140"
-            + "|AFlareBox;0071|AAntiPersonnelTurret_Mag;0075;AntiPersonnelTurretMagazine|AMissile200mmHoming;0101"
-            + "|ATorpedo;0200|ATorpedo_Seeking;0210|ATorpedo_Heavy;0220|ATorpedo_Piercing;0230";
+            "Component/Canvas;40|ConsumableItem/Medkit;21|Powerkit;22|Datapad/Datapad;30"
+            + "|OxygenContainerObject/OxygenBottle;10|GasContainerObject/HydrogenBottle;20|PhysicalGunObject/FlareGun;0"
+            + "|SemiAutoPistol|FullAutoPistol|ElitePistol;30;EliteAutoPistol|AutomaticRifle|RapidFireAutomaticRifle"
+            + "|PreciseAutomaticRifle|UltimateAutomaticRifle|BasicHandHeldLauncher|AdvancedHandHeldLauncher"
+            + "|AngleGrinder;10|AngleGrinder2|AngleGrinder3|AngleGrinder4|HandDrill|HandDrill2|HandDrill3|HandDrill4"
+            + "|Welder|Welder2|Welder3|Welder4|AmmoMagazine/FlareClip;0;FlareGunMagazine|SemiAutoPistolMagazine"
+            + "|FullAutoPistolMagazine|ElitePistolMagazine|AutomaticRifleGun_Mag_20rd"
+            + "|RapidFireAutomaticRifleGun_Mag_50rd|PreciseAutomaticRifleGun_Mag_5rd|UltimateAutomaticRifleGun_Mag_30rd"
+            + "|NATO_25x184mm;80;NATO_25x184mmMagazine|AutocannonClip|Missile200mm|MediumCalibreAmmo|LargeCalibreAmmo"
+            + "|SmallRailgunAmmo|LargeRailgunAmmo|FlareBox;71|AntiPersonnelTurret_Mag;75;AntiPersonnelTurretMagazine"
+            + "|FireworksBoxBlue;60|FireworksBoxGreen;61|FireworksBoxRed;62|FireworksBoxYellow;63|FireworksBoxPink;64"
+            + "|FireworksBoxRainbow;65|Missile200mmHoming;101|Torpedo;200|Torpedo_Seeking|Torpedo_Heavy|Torpedo_Piercing";
 
         // From the same Blueprints.sbc pass (Stone normalized from its per-1000 blueprint); "Ore/" and "Ingot/" are
-        // implied. Ice and Organic have no outputs, baked so they stay known: never scored, never sent to yield
-        // learning. Entry: <ore>[;<output>:<ratio>[,<output>:<ratio>...]]
+        // implied, as is an output named after its ore. Ice and Organic have no outputs, baked so they stay known: never
+        // scored, never sent to yield learning. Entry: <ore>[;[<output>:]<ratio>[,<output>:<ratio>...]]
         const string BakedYields =
-            "Iron;Iron:0.7|Nickel;Nickel:0.4|Cobalt;Cobalt:0.3|Silicon;Silicon:0.7|Magnesium;Magnesium:0.007"
-            + "|Silver;Silver:0.1|Gold;Gold:0.01|Platinum;Platinum:0.005|Uranium;Uranium:0.01|Scrap;Iron:0.8"
-            + "|Stone;Stone:0.014,Iron:0.03,Nickel:0.0024,Silicon:0.004|Ice|Organic";
+            "Iron;0.7|Nickel;0.4|Cobalt;0.3|Silicon;0.7|Magnesium;0.007|Silver;0.1|Gold;0.01|Platinum;0.005|Uranium;0.01"
+            + "|Scrap;Iron:0.8|Stone;0.014,Iron:0.03,Nickel:0.0024,Silicon:0.004|Ice|Organic";
 
         readonly Dictionary<string, string> blueprintOf = new Dictionary<string, string>();
         readonly Dictionary<string, string> itemOf = new Dictionary<string, string>();
@@ -52,33 +48,7 @@ namespace IngameScript
 
         public ProductionFacts()
         {
-            LoadBaked();
-        }
-
-        void LoadBaked()
-        {
-            foreach (var entry in BakedBlueprints.Split('|'))
-            {
-                var parts = entry.Split(';');
-                var subtype = parts[0].Cut(1);
-                var name = parts.Length > 2 ? parts[2]
-                    : subtype.Ends("Item")
-                        ? subtype.Cut(0, subtype.Length - 4) : subtype;
-                Remember(TypeOf(parts[0][0]) + "/" + subtype, "Position" + parts[1] + "_" + name);
-            }
-
-            foreach (var entry in BakedYields.Split('|'))
-            {
-                var parts = entry.Split(';');
-                var outputs = new List<OreYield>();
-                if (parts.Length > 1)
-                    foreach (var output in parts[1].Split(','))
-                    {
-                        var colon = output.IndexOf(':');
-                        outputs.Push(new OreYield { Output = "Ingot/" + output.Cut(0, colon), Ratio = double.Parse(output.Cut(colon + 1)) });
-                    }
-                yields["Ore/" + parts[0]] = outputs;
-            }
+            ClearLearned();
         }
 
         public bool TryBlueprint(string itemKey, out string blueprint) =>
@@ -171,7 +141,36 @@ namespace IngameScript
             learnedRecipes.Empty();
             learnedYields.Empty();
             dirty = false;
-            LoadBaked();
+            string type = null, item = null;
+            var number = 0.0;
+            foreach (var entry in BakedBlueprints.Split('|'))
+            {
+                var parts = entry.Split(';');
+                var name = parts[0];
+                var slash = name.IndexOf('/');
+                if (slash > 0)
+                {
+                    type = name.Cut(0, slash + 1);
+                    item = type[0] == 'P' ? "Item" : "";
+                    name = name.Cut(slash + 1);
+                }
+                number = parts.Length > 1 ? double.Parse(parts[1]) : number + 10;
+                Remember(type + name + item, "Position" + number.ToString("0000") + "_" + (parts.Length > 2 ? parts[2] : name));
+            }
+
+            foreach (var entry in BakedYields.Split('|'))
+            {
+                var parts = entry.Split(';');
+                var outputs = new List<OreYield>();
+                if (parts.Length > 1)
+                    foreach (var output in parts[1].Split(','))
+                    {
+                        var colon = output.IndexOf(':');
+                        outputs.Push(new OreYield
+                            { Output = "Ingot/" + (colon < 0 ? parts[0] : output.Cut(0, colon)), Ratio = double.Parse(output.Cut(colon + 1)) });
+                    }
+                yields["Ore/" + parts[0]] = outputs;
+            }
         }
 
         public void RecipeEntries(List<KeyValuePair<string, string>> into)
@@ -243,20 +242,6 @@ namespace IngameScript
             Remember(itemKey, candidate);
             blueprint = candidate;
             return true;
-        }
-
-        static string TypeOf(char code)
-        {
-            switch (code)
-            {
-                case 'K': return "Component";
-                case 'P': return "PhysicalGunObject";
-                case 'A': return "AmmoMagazine";
-                case 'C': return "ConsumableItem";
-                case 'O': return "OxygenContainerObject";
-                case 'G': return "GasContainerObject";
-                default: return "Datapad";
-            }
         }
     }
 }

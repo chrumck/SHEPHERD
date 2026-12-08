@@ -7,49 +7,39 @@ using VRage.Game.ModAPI.Ingame;
 
 namespace IngameScript
 {
-    public class Destination : ICategoryAcceptor
+    // Never demand: it doesn't pull an already-placed stack.
+    public class Destination : CategoryAcceptor
     {
         public readonly IMyTerminalBlock Block;
-        readonly IMyInventory inv;
-        readonly TagInfo tag;
 
         public Destination(IMyTerminalBlock block, IMyInventory inventory, TagInfo tag)
         {
             Block = block;
-            inv = inventory;
-            this.tag = tag;
+            Inventory = inventory;
+            AcceptedCategories = tag.Categories;
+            IsCatchAll = tag.IsCatchAll;
+            Priority = tag.Priority;
         }
 
-        public IEnumerable<string> AcceptedCategories => tag.Categories;
-        public bool IsCatchAll => tag.IsCatchAll;
-        public int Priority => tag.Priority;
-        public bool IsDemand => false; // never pulls an already-placed stack
-        public string Name => Block.CustomName;
-
-        public IMyInventory Inventory => inv;
-        // Constraint + volume in one network-free call: a bare CurrentVolume < MaxVolume test would pass a near-full
-        // or type-filtered container.
-        public bool Accepts(MyItemType type) => inv.CanItemsBeAdded(1, type);
-        public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-        public void CompleteTransfer(double amount, bool moved) { }
+        public IMyTextSurface Surface; // a stock LCD's
+        public override string Name => Block.CustomName;
     }
 
     // A machine's input as a demand target: a below-target machine pulls its fuel or ore ahead of storage, even out
     // of an accepting container. Self-limiting: at the fill target Accepts goes false and anti-churn resumes, so
     // there is no ping-pong.
-    public class MachineFeed : ICategoryAcceptor, IRefineryFeed
+    public class MachineFeed : CategoryAcceptor, IRefineryFeed
     {
         // An open feed refills only below this share of its target, then fills it in one transfer: topping up each
         // cycle's burn would cost a move per machine per cycle and hold the loop at the fast cadence. A constrained
         // feed fills at once — it carries a live ingot deficit.
         public const double RefillBelow = 0.75;
-        readonly IMyInventory inv;
-        readonly string name;
-        readonly string[] categories;
         public readonly double Target;
-        readonly long id;
         readonly Func<string, bool> openAccepts;
         readonly LevelFill group;
+        // Cobalt and magnesium become no ingots in the deuterium processor, so refining for a shortage never sends them
+        // there, and the greedy feed only when the player asks.
+        bool deuterium, openCoMg;
         FeedRequest request;            // null = open greedy feed
         double pendingClaim;
         // A failed commit leaves the machine the group's emptiest, so it would refuse its siblings every stack: it sits
@@ -57,68 +47,68 @@ namespace IngameScript
         public bool Blocked;
 
         public MachineFeed(IMyInventory input, long machineId, string machineName, string feedCategory,
-            double targetVolume, Func<string, bool> openFilter = null, LevelFill levelFill = null)
+            double targetVolume, Func<string, bool> openFilter = null, LevelFill levelFill = null, bool makesDeuterium = false,
+            bool feedCoMg = false)
         {
-            inv = input;
-            id = machineId;
-            name = machineName;
-            categories = new[] { feedCategory };
+            deuterium = makesDeuterium;
+            openCoMg = feedCoMg;
+            Inventory = input;
+            Id = machineId;
+            Label = machineName;
+            AcceptedCategories = new[] { feedCategory };
+            IsDemand = true;
             Target = targetVolume;
             openAccepts = openFilter;
             group = levelFill;
             levelFill?.Members.Push(this);
         }
 
-        public IEnumerable<string> AcceptedCategories => categories;
-        public bool IsCatchAll => false;
-        // A constrained feed outranks open ones in the demand tier, so contested ore reaches the demand-first refinery
-        // before backfill. The index was built earlier in the cycle, so the plan tick makes it forget its routes once
-        // the feeds are constrained.
-        public int Priority => request != null ? 1 : 0;
-        public bool IsDemand => true;
-        public string Name => name;
-        public long Id => id;
+        public long Id { get; }
         public bool IsConstrained => request != null;
 
         // Bypasses the open filter on purpose: compatibility must stay visible for an ore the open feed refuses, since
         // that refusal is what hands an unknown ore to the yield sampler.
-        public bool CanTake(string oreKey) => Fits(ItemKey.ToType(oreKey));
+        public bool CanTake(string oreKey) => !(deuterium && Roles.IsCoMg(oreKey)) && Fits(ItemKey.ToType(oreKey));
+        // A constrained feed outranks open ones in the demand tier, so contested ore reaches the demand-first refinery
+        // before backfill. The index was built earlier in the cycle, so the plan tick makes it forget its routes once
+        // the feeds are constrained.
         public void Constrain(FeedRequest r)
         {
             request = r;
+            Priority = r != null ? 1 : 0;
             if (group != null) group.Gen++;
         }
 
-        public IMyInventory Inventory => inv;
         // In a group only the emptiest open feed accepts, so the order the route lists the machines in never decides
         // which of them goes short.
-        public bool Accepts(MyItemType type) =>
+        public override bool Accepts(MyItemType type) =>
             Eligible(ItemKey.Of(type), type) && (request != null || group == null || group.Lowest(type) == this);
 
         public bool Eligible(string key, MyItemType type) => WantsFill && RoutingAllows(key) && Fits(type);
 
-        double Held => (double)(float)inv.CurrentVolume;
+        double Held => (double)(float)Inventory.CurrentVolume;
         public double Fill => Held / Target;
         public bool WantsFill => request != null || Held < RefillBelow * Target;
 
         // Key-typed so it is offline-testable (a MyItemType needs the game registry). A refinery's open filter takes
         // known-yield ores only: an unknown ore must stay in storage, where the yield sampler can claim a full batch.
         public bool RoutingAllows(string key) =>
-            request != null ? request.Allows(key) : openAccepts == null || openAccepts(key);
+            request != null ? request.Allows(key)
+          : (openAccepts == null || openAccepts(key)) && (openCoMg || !(deuterium && Roles.IsCoMg(key)));
 
         // No fuel table: the block's own constraint admits the fuel, so a modded fuel just works. A non-fractional item
         // also needs room for one WHOLE unit, else ClaimTransferAmount floors to 0 and the commit moves nothing.
         bool Fits(MyItemType type)
         {
             var room = Target - Held;
-            if (room <= 0.0 || !inv.CanItemsBeAdded(1, type)) return false;
+            if (room <= 0.0 || !Inventory.CanItemsBeAdded(1, type)) return false;
             var info = type.GetItemInfo();
             return info.UsesFractions || room >= info.Volume;
         }
 
         // The fill lands ON the target, not at 100%, and a constrained one at the request's remaining amount (reserved
         // here, confirmed in CompleteTransfer). Computed on the find tick so the commit tick stays bare.
-        public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item)
+        public override MyFixedPoint? ClaimTransferAmount(MyInventoryItem item)
         {
             var info = item.Type.GetItemInfo();
             var room = Target - Held;
@@ -134,7 +124,7 @@ namespace IngameScript
             return Roles.Amount(units, item);
         }
 
-        public void CompleteTransfer(double amount, bool moved)
+        public override void CompleteTransfer(double amount, bool moved)
         {
             if (group != null)
             {
@@ -198,77 +188,70 @@ namespace IngameScript
     // category container, but it self-limits on COUNTS (the pool's per-item deficit), which volume can't bound.
     // ClaimTransferAmount decrements the deficit so the pool doesn't over-pull within a cycle; the next recount
     // corrects any drift.
-    public class ReserveIntake : ICategoryAcceptor
+    // Its rank comes from the demand tier, not a priority number. Built right before the routing index reads its
+    // categories, so the pool's categories are taken as they stand then.
+    public class ReserveIntake : CategoryAcceptor
     {
-        readonly IMyInventory inv;
         readonly ReservePool pool;
-        readonly string name;
 
         public ReserveIntake(IMyInventory inventory, ReservePool reservePool, string blockName)
         {
-            inv = inventory;
+            Inventory = inventory;
             pool = reservePool;
-            name = blockName;
+            Label = blockName;
+            AcceptedCategories = reservePool.Categories;
+            IsDemand = true;
         }
 
-        public IEnumerable<string> AcceptedCategories => pool.Categories;
-        public bool IsCatchAll => false;
-        public int Priority => 0;      // rank comes from the demand tier, not a number
-        public bool IsDemand => true;
-        public string Name => name;
+        public override bool Accepts(MyItemType type)
+        {
+            var key = ItemKey.Of(type);
+            if (pool.Deficit(key) <= 0.0) return false;
+            var fits = Inventory.CanItemsBeAdded(1, type);
+            var seen = fits ? pool.Room : pool.NoRoom;
+            if (!seen.Contains(key)) seen.Push(key);
+            return fits;
+        }
 
-        public IMyInventory Inventory => inv;
-        public bool Accepts(MyItemType type) => pool.Deficit(ItemKey.Of(type)) > 0.0 && inv.CanItemsBeAdded(1, type);
-
-        public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item)
+        public override MyFixedPoint? ClaimTransferAmount(MyInventoryItem item)
         {
             var key = ItemKey.Of(item.Type);
             var units = Roles.CapUnits(pool.Deficit(key), (double)item.Amount, item.Type.GetItemInfo().UsesFractions);
             pool.TookIn(key, units);
             return Roles.Amount(units, item);
         }
-        public void CompleteTransfer(double amount, bool moved) { }
     }
 
-    // AcceptedCategories is empty: BottleJob targets the intake directly rather than routing it, so Accepts is the
-    // only gate.
-    public class RefillStation : ICategoryAcceptor, IBottleTank
+    // No categories: BottleJob targets the intake directly rather than routing it, so Accepts is the only gate.
+    // RefillBottles fills every bottle in the tank at once, so the whole stack moves.
+    public class RefillStation : CategoryAcceptor, IBottleTank
     {
-        static readonly string[] noCategories = new string[0];
         readonly IMyGasTank tank;
-        readonly IMyInventory inv;
-        readonly InventorySource contents;
 
         public RefillStation(IMyGasTank gasTank, IMyInventory tankInventory, List<MyInventoryItem> sharedBuffer)
         {
             tank = gasTank;
-            inv = tankInventory;
-            contents = new InventorySource(inv, sharedBuffer, DrainMode.All, null, null); // the return trip isn't routed by category
+            Inventory = tankInventory;
+            IsDemand = true;
+            Contents = new InventorySource(tankInventory, sharedBuffer, DrainMode.All, null, null); // the return trip isn't routed by category
         }
 
-        public bool HasGas => (double)tank.FilledRatio > 0.0;
+        public bool HasGas => tank.FilledRatio > 0.0;
         // Whether gas was consumed, i.e. an empty bottle filled — the sweep cycles a stack through until a refill fills
         // nothing. RefillBottles is synchronous, so FilledRatio reflects it at once.
         public bool Refill(bool dry)
         {
-            var before = (double)tank.FilledRatio;
-            if (!dry) tank.RefillBottles();
-            return (double)tank.FilledRatio < before;
+            var before = tank.FilledRatio;
+            // Auto-Refill refills inside every lift into the tank, a second engine call in the transfer's run, and the
+            // sweep's drain leaves no bottle in a tank for it to keep full.
+            if (!dry) { if (tank.AutoRefillBottles) tank.AutoRefillBottles = false; tank.RefillBottles(); }
+            return tank.FilledRatio < before;
         }
-        public ISortSource Contents => contents;
-        public ICategoryAcceptor Intake => this;
+        public ISortSource Contents { get; }
+        public CategoryAcceptor Intake => this;
 
-        public IEnumerable<string> AcceptedCategories => noCategories;
-        public bool IsCatchAll => false;
-        public int Priority => 0;      // rank comes from the demand tier, not a number
-        public bool IsDemand => true;
-        public string Name => tank.CustomName;
-
-        public IMyInventory Inventory => inv;
-        public bool Accepts(MyItemType type) => HasGas && Category.IsBottle(type.TypeId) && inv.CanItemsBeAdded(1, type);
-        // RefillBottles fills every bottle in the tank at once, so the whole stack moves.
-        public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-        public void CompleteTransfer(double amount, bool moved) { }
+        public override string Name => tank.CustomName;
+        public override bool Accepts(MyItemType type) => HasGas && Category.IsBottle(type.TypeId) && Inventory.CanItemsBeAdded(1, type);
     }
 
     // Pool "" = the default pool. DualRole: the block also carried a [SHEPHERD:...] tag, ignored (reserve wins) and
@@ -280,40 +263,37 @@ namespace IngameScript
         public string Pool;
         public bool DualRole;
         public bool Docked;
+        public IMyTextSurface Surface; // a levels LCD's
     }
 
     public class ScanResult
     {
-        public IMyTerminalBlock StatusLcd;
-        public IMyTerminalBlock DebugLcd;
-        public IMyTerminalBlock LogLcd;
+        public IMyTextSurface StatusLcd, DebugLcd, LogLcd;
+        public readonly List<string> Notes = new List<string>(); // setup problems for the status panel
         public readonly List<Destination> Destinations = new List<Destination>();
         public readonly List<ManagedBlock> Managed = new List<ManagedBlock>();
         public readonly List<ReserveContainer> Reserves = new List<ReserveContainer>();
         public readonly List<ReserveContainer> ReserveLcds = new List<ReserveContainer>(); // levels LCDs, no inventory
         public readonly List<Destination> StockLcds = new List<Destination>(); // [SHEPHERD:...] LCDs, no inventory
-        public readonly List<IMyLightingBlock> Lights = new List<IMyLightingBlock>(); // [SHEPHERD] lights
+        public readonly List<IMyLightingBlock> Lights = new List<IMyLightingBlock>(); // [SHEPHERD] / [SHEPHERD-LIGHT] lights
+        public readonly List<IMyTextSurface> LightScreens = new List<IMyTextSurface>(); // [SHEPHERD-LIGHT] screens
         public readonly List<IMyGasTank> Tanks = new List<IMyGasTank>(); // bottle refill stations
     }
 
     // A classify pass spread across ticks, so a scan run can't grow past the peak bar with grid size. Indexed, not
     // foreach, because the pass resumes mid-list.
-    public partial class ClassifyCursor
+    public partial class ClassifyCursor : CapYield
     {
-        // Set by Program: the run has passed half the instruction cap. A unit's cost grows with the grid and the cap
-        // stops the script outright, so a step yields then too.
-        public Func<bool> Full = () => false;
-        ScanResult result = new ScanResult();
+        public ScanResult Result = new ScanResult();
         IList<IMyTerminalBlock> blocks;
         ManagedScope scope;
         int index;
 
-        public ScanResult Result => result;
         // A new result, not reused: renders between classify steps still read the previous one until finalize hands
         // over the fully built set.
         public void Begin(IList<IMyTerminalBlock> source, ManagedScope managedScope)
         {
-            result = new ScanResult();
+            Result = new ScanResult();
             blocks = source;
             scope = managedScope;
             index = 0;
@@ -321,25 +301,16 @@ namespace IngameScript
 
         // After a mid-classify crash or stand-down, so a partial pass can't leak into the next cycle. The result being
         // rendered is untouched: finalize never ran for this pass.
-        public void Reset()
-        {
-            result = new ScanResult();
-            blocks = null;
-            index = 0;
-        }
+        public void Reset() => Begin(null, null);
 
         // budget <= 0 = no cap. True while blocks remain; false once Result is final.
         public bool Step(int budget)
         {
             if (blocks == null) return false;
-            var count = blocks.Count;
-            var processed = 0;
-            while (index < count)
+            for (var processed = 0; index < blocks.Count; processed++)
             {
                 if (budget > 0 && processed >= budget || Full()) return true;
-                Scan.ClassifyOne(blocks[index], scope, result);
-                index++;
-                processed++;
+                Scan.ClassifyOne(blocks[index++], scope, Result);
             }
             return false;
         }
@@ -347,6 +318,14 @@ namespace IngameScript
 
     public static partial class Scan
     {
+        // A screen the block lacks is reported, and that panel goes to the next block tagged for it.
+        static IMyTextSurface ScreenOf(IMyTerminalBlock block, int screen, ScanResult result)
+        {
+            var surface = (screen > 0 ? null : block as IMyTextSurface) ?? (block as IMyTextSurfaceProvider)?.GetSurface(screen);
+            if (surface == null && screen > 0) result.Notes.Push(block.CustomName + ": no screen " + screen);
+            return surface;
+        }
+
         // Surfaces are captured before the exclude and inventory checks, since a display has no inventory. Every
         // [SHEPHERD] light is a status light, so one listed first can't take the panel. A docked grid is resupply, not
         // storage: its destination tags are inert (else docking siphons the base's stock into the ship), while its
@@ -363,23 +342,27 @@ namespace IngameScript
             // A docked ship's panels belong to its own SHEPHERD, standing by while docked.
             if (home)
             {
-                if (tag.IsStatusLcd)
+                if (tag.IsStatusLcd || tag.IsLight)
                 {
                     var light = block as IMyLightingBlock;
                     if (light != null) result.Lights.Push(light);
-                    else if (result.StatusLcd == null) result.StatusLcd = block;
+                    else
+                    {
+                        if (tag.IsStatusLcd) result.StatusLcd = result.StatusLcd ?? ScreenOf(block, tag.StatusScreen, result);
+                        var screen = tag.IsLight ? ScreenOf(block, tag.LightScreen, result) : null;
+                        if (screen != null) result.LightScreens.Push(screen);
+                    }
                 }
-                if (tag.IsDebugLcd && result.DebugLcd == null)
-                    result.DebugLcd = block;
-                if (tag.IsLogLcd && result.LogLcd == null)
-                    result.LogLcd = block;
+                if (tag.IsDebugLcd) result.DebugLcd = result.DebugLcd ?? ScreenOf(block, tag.DebugScreen, result);
+                if (tag.IsLogLcd) result.LogLcd = result.LogLcd ?? ScreenOf(block, tag.LogScreen, result);
             }
 
             if (tag.IsOff) return;
+            var pool = tag.ReservePool ?? "";
             if (!block.HasInventory)
             {
-                if (tag.IsReserve) result.ReserveLcds.Push(new ReserveContainer { Block = block, Pool = tag.ReservePool ?? "", Docked = !home });
-                else if (tag.IsDestination && home) result.StockLcds.Push(new Destination(block, null, tag));
+                if (tag.IsReserve) result.ReserveLcds.Push(new ReserveContainer { Block = block, Pool = pool, Docked = !home, Surface = ScreenOf(block, tag.Screen, result) });
+                else if (tag.IsDestination && home) result.StockLcds.Push(new Destination(block, null, tag) { Surface = ScreenOf(block, tag.Screen, result) });
                 return;
             }
 
@@ -398,15 +381,14 @@ namespace IngameScript
             // fed or switched would leave with the ship. Its cargo too, until an unload: its reserves still fill.
             if (!home && (role == Role.Consumer && !scope.DockedFuel || role == Role.Processor && !scope.DockedProduction
                 || role < Role.Consumer && !tag.IsReserve && scope.KeepsCargo(at))) return;
-            var output = role == Role.Processor ? block.GetInventory(1) : null;
             result.Managed.Push(new ManagedBlock
             {
-                Block = block, Role = role, Input = inv, Output = output, ReservePool = tag.IsReserve ? (tag.ReservePool ?? "") : null, Construct = at,
+                Block = block, Role = role, Input = inv, Output = role == Role.Processor ? block.GetInventory(1) : null, ReservePool = tag.IsReserve ? pool : null, Construct = at,
                 CatchAll = tag.IsCatchAll && home && !tag.IsReserve, Mark = tag.IsMain ? AssemblerMark.Main : tag.IsCoop ? AssemblerMark.Coop : AssemblerMark.None
             });
             if (tag.IsReserve)
                 result.Reserves.Push(new ReserveContainer
-                    { Block = block, Inventory = inv, Pool = tag.ReservePool ?? "", DualRole = tag.IsDestination, Docked = !home });
+                    { Block = block, Inventory = inv, Pool = pool, DualRole = tag.IsDestination, Docked = !home });
             else if (tag.IsDestination && home)
                 result.Destinations.Push(new Destination(block, inv, tag));
         }

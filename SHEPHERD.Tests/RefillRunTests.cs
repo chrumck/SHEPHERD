@@ -51,6 +51,27 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
+        public void ARealRefillSwitchesTheTanksAutoRefillOff()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            var tank = h.AddTank("Tank", true);
+            h.TickUntil(() => h.Refills > 0);
+            Assert.False(tank.AutoRefillBottles);
+        }
+
+        // The dry cycle sends every tank a refill with the engine call skipped; a tank with no gas gets no real one.
+        [Fact]
+        public void ATankNeverRefilledKeepsItsAutoRefill()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            var tank = h.AddTank("Tank");
+            h.AddStock("Bottles", new MyInventoryItem(BottleType, 1, 1));
+            h.Tick(600);
+            Assert.Equal(0, h.Refills);
+            Assert.True(tank.AutoRefillBottles);
+        }
+
+        [Fact]
         public void RefillRunsHaveTheirOwnProfilerRow()
         {
             List<string> debug;

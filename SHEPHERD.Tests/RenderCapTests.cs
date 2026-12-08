@@ -16,7 +16,7 @@ namespace SHEPHERD.Tests
             public double Seconds, FastSeconds;
         }
 
-        // Three panels; the tank and bottles bring the bottle sweeps that wake at Update1.
+        // Three panels, and learn mode for the Update1 stretches; the tank and bottles bring the bottle sweeps.
         static Window Measure()
         {
             var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nstartupSeconds=0\n");
@@ -26,6 +26,7 @@ namespace SHEPHERD.Tests
             h.AddTank("Tank", true);
             h.AddStock("Bottles", new MyInventoryItem(BottleType, 1, 1), new MyInventoryItem(BottleType, 2, 1));
             h.Tick(600);
+            h.Command("learn");
             var w = new Window();
             var statusBefore = status.Count;
             while (w.Seconds < 400.0)
@@ -48,7 +49,7 @@ namespace SHEPHERD.Tests
         public void PanelsRedrawAboutOnceASecondWhateverTheWakeRate()
         {
             var w = Measure();
-            // Each sweep wakes at Update1 for a second or two: three panels may draw three times a second there.
+            // Learn mode wakes at Update1: three panels may draw three times a second there.
             Assert.True(w.FastTicks > 60, w.FastTicks + " Update1 ticks");
             Assert.True(w.FastFrames <= w.FastSeconds * 3 + 6, w.FastFrames + " frames in " + w.FastTicks + " Update1 ticks");
         }

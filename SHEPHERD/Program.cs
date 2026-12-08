@@ -31,7 +31,7 @@ namespace IngameScript
         // so a script update never resets them.
         #endregion
 
-        const string ScriptVersion = "1.0.57";
+        const string ScriptVersion = "1.0.71";
 
         // Each item examined and each source finished draws it down, so one Step() is bounded whatever the grid size.
         // Higher shortens the idle full-scan cycle but pushes on both the peak and the average bar.
@@ -59,9 +59,10 @@ namespace IngameScript
         // Well inside the limiter's per-PB startup allowance (about a minute), so the cold first calls land in it.
         const double DefaultStartupSeconds = 45.0;
 
-        // Fewer moves are a trickle the idle cadence keeps under half the limiter's average bar even at the heaviest
-        // transfers; past it, Update1's cheap ticks are what dilute the average.
+        // The refractory after each transfer caps Update10 at 1.5–2 moves a second against Update1's ~3, so Update1 pays
+        // only for a backlog: this many moves within the window, faster than a busy base's harvests and top-ups come.
         const int BacklogMoves = 8;
+        const double BacklogWindowSeconds = 6.0;
 
         // Unless a demand target wants the stack: one transfer moves a whole stack, so waiting turns a move every
         // cycle into one per interval.
@@ -95,14 +96,15 @@ namespace IngameScript
         // The user's section; SHEPHERD only adds the keys it lacks, so every setting is listed in Custom Data.
         const string SettingsSection = "Settings";
         // In the README's order, which AddMissing keeps when it appends missing keys. Each rule is {low, high,
-        // default}; priority is any whole number and the four switches are true/false.
+        // default}; priority is any whole number and the five switches are true/false.
         static readonly string[] SettingKeys = ("utcOffsetHours,reactorFillPct,gasGenFillPct,refineryFillPct,bottleSweepMinutes,"
-            + "sortPassSeconds,priority,factionShare,dockedProduction,dockedFuel,autoUnloadShip,peakMs,parkSim,resumeSim,backoffSim,spikeMs,"
-            + "spikeWindowSeconds,startupSeconds,statusWrapChars").Split(',');
+            + "sortPassSeconds,priority,factionShare,dockedProduction,dockedFuel,autoUnloadShip,feedCoMgToD2Processor,peakMs,parkSim,"
+            + "resumeSim,parkCalmSeconds,backoffSim,spikeMs,spikeWindowSeconds,startupSeconds,statusWrapChars").Split(',');
+        // The three fills sit at their FeedKind's value, so a fed kind indexes its own.
         const int UtcOffset = 0, ReactorFill = 1, GasGenFill = 2, RefineryFill = 3, BottleSweep = 4, SortPass = 5, Priority = 6,
-            FactionShare = 7, DockedProduction = 8, DockedFuel = 9, AutoUnload = 10, PeakMs = 11, ParkSim = 12, ResumeSim = 13,
-            BackoffSim = 14, SpikeMs = 15, SpikeWindow = 16, Startup = 17, StatusWrap = 18;
-        static readonly double[] SettingRules =
+            FactionShare = 7, DockedProduction = 8, DockedFuel = 9, AutoUnload = 10, FeedCoMgToD2 = 11, PeakMs = 12, ParkSim = 13,
+            ResumeSim = 14, ParkCalm = 15, BackoffSim = 16, SpikeMs = 17, SpikeWindow = 18, Startup = 19, StatusWrap = 20;
+        readonly double[] SettingRules =
         {
             -14, 14, 0,
             0, 100, 15,
@@ -115,9 +117,11 @@ namespace IngameScript
             0, 0, 0,
             0, 0, 0,
             0, 0, 0,
+            0, 0, 0,
             0.001, 1000, Pacer.DefaultPeakMs,
             0, 0.99, Pacer.DefaultParkSim,
             0, 1, Pacer.DefaultResumeSim,
+            0, 1e6, Pacer.DefaultParkCalmSec,
             0, 1, Pacer.DefaultBackoffSim,
             0.001, 1000, Pacer.DefaultSpikeMs,
             0, 1e6, Pacer.DefaultSpikeWindowSec,
@@ -125,32 +129,27 @@ namespace IngameScript
             0, 1000, 40
         };
 
-        readonly List<IMyTerminalBlock> blockBuffer = new List<IMyTerminalBlock>();
-        // Its own buffer, not blockBuffer's: the classify cursor iterates blockBuffer across ticks, so re-counting
-        // into it mid-pass would shift the list under the cursor.
-        readonly List<IMyTerminalBlock> scopeBuffer = new List<IMyTerminalBlock>();
+        // The probe's own buffer, not blockBuffer: the classify cursor iterates blockBuffer across ticks, so
+        // re-counting into it mid-pass would shift the list under the cursor.
+        readonly List<IMyTerminalBlock> blockBuffer = new List<IMyTerminalBlock>(), scopeBuffer = new List<IMyTerminalBlock>();
         readonly List<IMyShipConnector> connectorBuffer = new List<IMyShipConnector>();
-        // Rebuilt at each fetch, and on each heartbeat while standing by, when no fetch runs.
-        readonly ManagedScope scope = new ManagedScope();
-        // The tripwire's reading, kept apart from scope, which the in-flight classify reads.
-        readonly ManagedScope probeScope = new ManagedScope();
+        // scope is rebuilt at each fetch, and on each heartbeat while standing by, when no fetch runs. probeScope is the
+        // tripwire's reading, kept apart from scope, which the in-flight classify reads.
+        readonly ManagedScope scope = new ManagedScope(), probeScope = new ManagedScope();
         readonly List<MyInventoryItem> itemBuffer = new List<MyInventoryItem>();
         readonly List<ISortSource> sortSources = new List<ISortSource>();
         readonly List<LedgerKind> ledgerKinds = new List<LedgerKind>();           // parallel to sortSources
         readonly List<ReservePool> countPools = new List<ReservePool>();          // parallel to sortSources
-        List<IAssemblerState> assemblerStates = new List<IAssemblerState>();
-        // Filled across the build's ticks and swapped in on its last: an observe tick between build steps reads
-        // assemblerStates, and a half-filled list would read as a vanished assembler.
-        List<IAssemblerState> builtAssemblers = new List<IAssemblerState>();
+        // builtAssemblers is filled across the build's ticks and swapped in on its last: an observe tick between build
+        // steps reads assemblerStates, and a half-filled list would read as a vanished assembler.
+        List<IAssemblerState> assemblerStates = new List<IAssemblerState>(), builtAssemblers = new List<IAssemblerState>();
         int buildCursor, builtSources;
         readonly List<MyProductionItem> productionQueueBuffer = new List<MyProductionItem>();
         readonly Dictionary<string, float> upgradeBuffer = new Dictionary<string, float>();
         readonly ProductionFacts productionFacts = new ProductionFacts();
-        // One delegate for every cycle's refinery feeds (a per-cycle method-group conversion would allocate).
-        readonly Func<string, bool> openRefineryTakes;
+        // Bound once: a per-cycle method-group conversion for the refinery feeds or the plan would allocate.
+        readonly Func<string, bool> openRefineryTakes, ingotRoomProbe;
         readonly Func<bool> full;      // the run is past half the instruction cap; every step loop yields then
-        // Unknown-yield ores that yield learning waits on, withheld from open greedy feeds so the sample can build up.
-        // Empty without demand, so unknown ores (e.g. a modded processor's fuel) feed freely.
         readonly HashSet<string> sampleReservedOres = new HashSet<string>();
         readonly ProductionLedger productionLedger = new ProductionLedger();
         readonly LedgerJob ledgerJob;    // pooled: re-armed per cycle, never reallocated
@@ -165,33 +164,26 @@ namespace IngameScript
         readonly Dictionary<string, double> yieldOutput = new Dictionary<string, double>();
         readonly List<IRefineryFeed> refineryFeeds = new List<IRefineryFeed>();
         readonly LevelFill[] levelFills = new LevelFill[4];   // by FeedKind, fresh each build
-        readonly Func<string, bool> ingotRoomProbe;   // bound once, so a plan allocates no delegate
         readonly PhaseJob planJob;
         bool planHalf;      // the plan's craft half ran; the refine half is next
         readonly ProductionStatus production;
-        readonly List<KeyValuePair<string, string>> productionEntries = new List<KeyValuePair<string, string>>();
-        readonly List<KeyValuePair<string, string>> settingsEntries = new List<KeyValuePair<string, string>>();
-        // Set by a reload that found keys missing. The fill uses the values that reload read, so only the flush right
-        // after it may fill: a later flush (a learned fact) could re-add a line the user has since deleted.
-        bool fillSettings;
+        // One scratch list for every section a flush or reload hands the store, each filled just before its use.
+        readonly List<KeyValuePair<string, string>> configEntries = new List<KeyValuePair<string, string>>();
+        bool fillSettings;         // the last reload found [Settings] keys missing
         RoutingIndex cycleRouting;       // built at the build phase, consumed when the plan tick enqueues the sort
         List<ManagedBlock> managedBlocks;
         long persistedDisassembler;      // the tracking state as last written, so a flush fires only on the edge
-        readonly double[] settings = new double[19];
+        readonly double[] settings = new double[SettingKeys.Length];
         readonly PeerElection election = new PeerElection();
         readonly IMyBroadcastListener leadListener;
         string leader;                   // the live peer this PB stands by for; null while it does the work
-        // Until the dry cycle has run, an outranked PB keeps working: each path's slow first run (its methods compile)
-        // is free inside the limiter's startup allowance, but a stand-by would defer it to a resume long after.
-        bool warmedUp;
+        bool warmedUp;             // the dry cycle has run
         bool dryFlush;          // the dry cycle's config save is due
         int dryRuns;            // dry cycles queued since compile
         readonly CraftJob dryCraft = new CraftJob { Dry = true };
         readonly List<CraftAction> dryActions = new List<CraftAction>();
-        // The stand-by status panel's one message block ("<leader> leads"), refilled only on a lead change.
-        readonly List<string> standbyLines = new List<string>();
-        readonly List<List<string>> standbyMessages = new List<List<string>>();
-        readonly List<ICategoryAcceptor> acceptors = new List<ICategoryAcceptor>();
+        readonly List<string> standbyLines = new List<string>();   // "<leader> leads", refilled on a lead change
+        readonly List<CategoryAcceptor> acceptors = new List<CategoryAcceptor>();
         readonly Pacer pacer = new Pacer();
         readonly RunStats stats = new RunStats();
         readonly MessageLog messageLog = new MessageLog(LogCapacity);
@@ -203,19 +195,20 @@ namespace IngameScript
         readonly PhaseJob classifyJob;
         readonly PhaseJob buildJob;
         List<IBottleTank> bottleTanks;
-        // Seeded past any interval so the first sweep is due on startup: users expect bottles filled right away.
-        double secsSinceBottleSweep = 1e9;
+        double secsSinceBottleSweep = 1e9;   // past any interval: users expect bottles filled right on startup
         bool activelyWorking;      // true while a sweep is moving items — the health word; a clean pass clears it
         bool backlog;              // moves are queueing faster than a trickle — the only thing that earns Update1
         // Outputs due this cycle map sort-source index → processor id. A due output is stamped only once a sort pass
         // has walked it, so a capped pass that never reached it leaves it due.
         readonly Dictionary<long, double> harvestedAt = new Dictionary<long, double>();
         readonly Dictionary<int, long> dueOutputs = new Dictionary<int, long>();
-        RunKind lastTickKind;      // what last tick did → THIS tick's LastRunTimeMs is that kind's cost (one tick late)
-        // What last tick did beyond its kind, for the slow and throttling lines: only the job tells our own cold path
-        // from an outside stall in a catch-all othr run.
-        string lastJob, lastPanel;
-        bool lastBeat;             // last tick sent the election heartbeat
+        // What last tick did → THIS tick's LastRunTimeMs is that kind's cost (one tick late). Its job and panel, for
+        // the slow and throttling lines: only the job tells our own cold path from an outside stall in a catch-all othr
+        // run. The prev* fields hold the run before this one as the last* ones held it when this run began: the run
+        // LogPacing reports.
+        RunKind lastTickKind, prevKind;
+        string lastJob, lastPanel, prevJob, prevPanel;
+        bool lastBeat, prevBeat;   // the run sent the election heartbeat
         int lastBackoffs;          // last-seen Pacer.Backoffs → a fresh breach back-off engaged
         int lastEscalations;       // last-seen Pacer.Escalations → a back-off escalated to a park
         int lastSpikes;            // last-seen Pacer.Spikes → a run over the spike bar
@@ -236,31 +229,26 @@ namespace IngameScript
         bool simParkLogged;        // last-seen Pacer.SimParked → log only the park/resume edges
         bool discoveryObserveTurn;
         string echoText;
-        // One StateChannel per recompute cadence, so no channel prunes another's states. Every channel logs entry
-        // edges; only those in statusMessages also render.
         readonly StateChannel learnStates;     // each learn sweep: the preview of what leaving the mode would save
         readonly StateChannel learnSkips;      // each learn sweep: tagged containers that don't teach, and why (log-only)
         readonly StateChannel noRouteStates;   // sort lap; log-only, since the category row already shows ──no route──
-        readonly StateChannel unreachableStates; // sort lap: a target that reports room but can't be reached
+        readonly StateChannel unreachableStates; // sort lap: a target that reports room but can't be reached, a short pool with none
         readonly StateChannel bottleStates;    // recomputed when a bottle sweep completes (stranded tanks)
         readonly StateChannel reserveStates;   // recomputed each cycle's source build (reserve setup problems)
         readonly StateChannel shipPoolStates;  // same cadence, log-only: the same notes about a ship's pools
         readonly HashSet<string> homePools = new HashSet<string>();   // pools with a container on our own construct
         readonly Dictionary<string, string> allFirstPool = new Dictionary<string, string>();
         readonly StateChannel quotaStates;     // recomputed each reload (quota semantics)
-        // The status panel's message blocks, in render order. Fixed instances filled in place by their owners, so a
-        // render neither allocates nor rebuilds them.
-        readonly List<List<string>> statusMessages = new List<List<string>>();
+        // The status panel's message blocks, in render order, and the stand-by panel's one. Fixed instances filled in
+        // place by their owners, so a render neither allocates nor rebuilds them.
+        readonly List<List<string>> statusMessages, standbyMessages;
         // Keyed by pool name ("" = the bare pool). Read only at startup and on a reload, never per cycle.
         readonly Dictionary<string, ReservePool> reservePools = new Dictionary<string, ReservePool>();
         // Read only at startup and on a reload, never per cycle; memory is the source of truth.
         readonly CategoryOverrides categoryOverrides = new CategoryOverrides();
-        // Signature of the managed sections as last read/written, so a flush that would change nothing is skipped.
-        string lastFlushSignature = "";
+        string lastFlushSignature = "";   // of the managed sections as last read or written: a no-change flush skips
         string loadedConfig;       // Custom Data as last read or written: any other text is an edit not yet loaded
         bool flushPending;         // a managed-section change awaiting its own Save tick
-        // In memory only: a recompile leaves learn mode and drops what was not saved, but the arrangement is still in
-        // the containers to teach again.
         bool learnMode;
         bool learnSaving;          // `learn` ran again: one more sweep, so the save matches the arrangement right now
         bool learnCommit;          // learned reserve lines ride the next flush, then the config reloads
@@ -273,40 +261,39 @@ namespace IngameScript
         double sortPassStartSec;
         int sortStart;             // where the next sort pass begins, carried across cycles so a capped pass resumes
         int lapFinished;           // sources finished across this lap's passes
-        // The sort diagnostics of the current lap, kept across capped passes and committed only once every source
-        // has been visited — a partial pass can't tell a cleared state from one it simply didn't reach.
-        readonly List<string> lapNoRoute = new List<string>();
+        // The sort diagnostics of the current lap (these two lists), kept across capped passes and committed only once
+        // every source has been visited — a partial pass can't tell a cleared state from one it simply didn't reach.
         readonly List<UnreachableRoute> lapUnreachable = new List<UnreachableRoute>();
-        int movesThisCycle;
-        int cycleCount;            // completed sort cycles since compile or the last statsReset
+        readonly List<string> lapNoRoute = new List<string>();
+        int movesThisCycle, windowMoves;
+        double windowStartSec;
+        bool passCapped, fastMoves;  // the sort pass hit its cap with the lap unfinished; moves came at a backlog's rate
+        int cycleCount;           // completed sort cycles since compile or the last statsReset
         int renderCursor;          // rotates the panels so at most one is built per tick
         double lastRenderSec = -1e9;
         int lastManaged, lastDest; // cached scan counts so the status readout can render every tick, not just at scan
-        IMyTerminalBlock statusLcd;
-        IMyTerminalBlock debugLcd;
-        IMyTerminalBlock logLcd;
+        IMyTextSurface statusLcd, debugLcd, logLcd;
         List<ReserveContainer> reserveLcds;
         List<Destination> stockLcds;
         List<IMyLightingBlock> lights;
-        // The stock LCDs' item keys and their categories, parallel, retaken once per completed ledger tally; keys
-        // sorted so the panel order doesn't shuffle between cycles.
-        readonly List<string> stockKeys = new List<string>();
+        List<IMyTextSurface> lightScreens;
+        readonly List<string> stockKeys = new List<string>();   // the stock LCDs' item keys; stockCategories is parallel
         readonly List<string> stockCategories = new List<string>();
         bool stockStale;
-        // The fill rows change only at a cycle's build and are refilled in place, so a status render allocates only
-        // the final WriteText string.
         List<Destination> destinations;
         readonly List<CategoryFill> categoryFills = new List<CategoryFill>();
         readonly List<string> customCategories = new List<string>();
-        // The last row while any [SHEPHERD:*] container exists: the summed catch-all fill, the one figure every
-        // category without its own container shares.
+        // The fill rows change only at a cycle's build and are refilled in place, so a status render allocates only
+        // the final WriteText string. This one is the last row while any [SHEPHERD:*] container exists: the summed
+        // catch-all fill, the one figure every category without its own container shares.
         readonly CategoryFill catchAllRow = new CategoryFill("catch-all");
-        // The pool set changes only on a reload, so the entries are rebuilt there and a render only refills them.
-        readonly List<ReservePool> reserveFillPools = new List<ReservePool>();
+        readonly List<ReservePool> reserveFillPools = new List<ReservePool>();   // rebuilt only on a reload
         readonly List<CategoryFill> reserveFills = new List<CategoryFill>();       // parallel to reserveFillPools
 
         public Program()
         {
+            // One StateChannel per recompute cadence, so no channel prunes another's states. Every channel logs entry
+            // edges; only those in statusMessages also render.
             learnStates = new StateChannel(Log);
             learnSkips = new StateChannel(Log);
             noRouteStates = new StateChannel(Log);
@@ -316,14 +303,9 @@ namespace IngameScript
             shipPoolStates = new StateChannel(Log);
             quotaStates = new StateChannel(Log);
             production = new ProductionStatus(Log);
-            statusMessages.Push(learnStates.Current);
-            statusMessages.Push(production.Actions);
-            statusMessages.Push(production.States);
-            statusMessages.Push(unreachableStates.Current);
-            statusMessages.Push(bottleStates.Current);
-            statusMessages.Push(reserveStates.Current);
-            statusMessages.Push(quotaStates.Current);
-            standbyMessages.Push(standbyLines);
+            statusMessages = new List<List<string>> { learnStates.Current, production.Actions, production.States,
+                unreachableStates.Current, bottleStates.Current, reserveStates.Current, quotaStates.Current };
+            standbyMessages = new List<List<string>> { standbyLines };
             ingotRoomProbe = IngotHasHome;
             openRefineryTakes = OpenRefineryTakes;
             full = () => Runtime.CurrentInstructionCount > Runtime.MaxInstructionCount / 2;
@@ -340,20 +322,21 @@ namespace IngameScript
             // The cold first runs must be over within the limiter's startup allowance.
             activelyWorking = backlog = true;
             Runtime.UpdateFrequency = UpdateFrequency.Update1;
-            BuildEcho(null);
-            Echo(echoText);
+            ShowCommandResult(null);
             // Config first, so the very first log stamp already carries the configured clock offset.
             var loaded = ReloadConfig();
             Log("v" + ScriptVersion + " started");
             Log(loaded);
         }
 
-        public void Save() { }
-
         public void Main(string argument, UpdateType updateSource)
         {
-            var isTick = (updateSource & (UpdateType.Update1 | UpdateType.Update10 | UpdateType.Update100)) != 0;
-            if (isTick) { Tick(); runInstructions = Runtime.CurrentInstructionCount; return; }
+            if ((updateSource & (UpdateType.Update1 | UpdateType.Update10 | UpdateType.Update100)) != 0)
+            {
+                Tick();
+                runInstructions = Runtime.CurrentInstructionCount;
+                return;
+            }
 
             // The next tick reads this run's ms, so book the previous tick's sample now, else a command's cost lands
             // on whatever the last tick did.
@@ -362,7 +345,16 @@ namespace IngameScript
             lastJob = argument;
             lastPanel = null;
             lastBeat = false;
-            if (argument != null && argument.StartsWith(GracefulShutDownArg)) HandleGracefulShutDown(argument);
+            // The limiter's last warning: drop the work, hold every heavy call and park until the offense window ages
+            // out. A stand-down is pacing, not a fault, so discovery survives it; its state is rebuilt into fresh feeds
+            // every cycle.
+            if (argument != null && argument.Starts(GracefulShutDownArg))
+            {
+                pacer.StandDown();
+                ResetWork();
+                ApplyCadence(pacer.NextCadence(false));
+                Log("standing down (" + argument + ")");
+            }
             // Obsolete since edits reload on their own; kept so a timer, button or program still running it isn't
             // answered "unrecognized command", and says so to have it dropped.
             else if (argument == "configReload") ShowCommandResult("configReload is obsolete - edits load by themselves\n" + ApplyConfig());
@@ -372,9 +364,8 @@ namespace IngameScript
             {
                 stats.Reset();
                 pacer.ResetCounters();
-                lastBackoffs = 0;
-                lastEscalations = 0;
-                cycleCount = 0; // else lifetime cycles beside a just-zeroed uptime reads as nonsense
+                // cycleCount too, else lifetime cycles beside a just-zeroed uptime reads as nonsense
+                lastBackoffs = lastEscalations = cycleCount = 0;
                 ShowCommandResult("run stats reset");
             }
             // A bare run (a timer or button with no argument) is not a mistyped command.
@@ -408,17 +399,26 @@ namespace IngameScript
             lastRunWallClock = now;
             // Game time only passes between runs while the world ticks, so a long gap means the server left this PB
             // unrun: one way a peer's heartbeats go missing after a server restart.
-            if (dt > RunGapLogSeconds && gameSeconds > 0.0) Log("no run for " + dt.ToString("0.0") + " s (wall " + wall.ToString("0.0") + " s)");
-            var prevKind = lastTickKind;            // the run whose ms may arm a back-off in Observe below
-            string prevJob = lastJob, prevPanel = lastPanel;
-            var prevBeat = lastBeat;
+            secsSinceBottleSweep += dt;
+            var gap = dt > RunGapLogSeconds && gameSeconds > 0.0;
+            if (gap)
+            {
+                Log("no run for " + dt.ToString("0.0") + " s (wall " + wall.ToString("0.0") + " s)");
+                // A login resumes a frozen grid with its sweep long overdue, and the minute after it stretches engine
+                // calls: one bottle transfer there ran 20 ms. The sweep waits a full interval instead.
+                secsSinceBottleSweep = 0.0;
+            }
+            prevKind = lastTickKind;                // the run whose ms may arm a back-off in Observe below
+            prevJob = lastJob;
+            prevPanel = lastPanel;
+            prevBeat = lastBeat;
             lastJob = lastPanel = null;
             lastBeat = false;
             stats.Record(lastRunMs, prevKind);
             var f = Runtime.UpdateFrequency;        // the interval just elapsed ran at the rate set last tick
-            stats.AddElapsed(dt, (f & UpdateFrequency.Update1) != 0 ? 0 : (f & UpdateFrequency.Update10) != 0 ? 1 : 2);
+            // A frozen grid's half-hour wait at login would land on the start's Update1 and swamp the rate shares.
+            stats.AddElapsed(gap ? 0.0 : dt, (f & UpdateFrequency.Update1) != 0 ? 0 : (f & UpdateFrequency.Update10) != 0 ? 1 : 2);
             gameSeconds += dt;                      // never resets (unlike the stats window) — pace deltas need it monotone
-            secsSinceBottleSweep += dt;
             lastTickKind = RunKind.Other;
 
             // The limiter checks nothing in its startup allowance, so a start's slow runs arm no back-off: it would
@@ -429,7 +429,7 @@ namespace IngameScript
             {
                 simParkLogged = pacer.SimParked;
                 Log("sim " + pacer.SimInstant.ToString("0.00") + "/" + pacer.SimAvg.ToString("0.00")
-                    + (simParkLogged ? " - parking" : " - resuming"));
+                    + (simParkLogged ? " - parking " + pacer.ParkHoldSec + "s" : " - resuming"));
             }
             // An edit applies without a command, else SHEPHERD and a program reading the same text (SSM) act on
             // different configs. The getter returns the stored string, so an unchanged one compares by reference; an
@@ -445,14 +445,16 @@ namespace IngameScript
                 lastTickKind = RunKind.Save;
                 pacer.NotifyHeavyFired();
             }
-            // A warmed-up PB standing by does no work at all, and renders only a panel the leader doesn't draw.
+            // A warmed-up PB standing by does no work at all, and renders only a panel the leader doesn't draw. Until the
+            // dry cycle has run, an outranked PB keeps working: each path's slow first run (its methods compile) is free
+            // inside the limiter's startup allowance, but a stand-by would defer it to a resume long after.
             if (StandingBy() && warmedUp)
             {
                 lastJob = "standby";
                 Echo(echoText);
                 if (!election.LeaderOnOurConstruct && !pacer.Quiet) RenderStandingBy();
                 ApplyCadence(Cadence.Parked);
-                LogPacing(prevKind, prevJob, prevPanel, prevBeat, lastRunMs, now);
+                LogPacing(lastRunMs);
                 return;
             }
             var observed = DoTickWork();
@@ -481,7 +483,7 @@ namespace IngameScript
             }
 
             ApplyCadence(pacer.NextCadence(backlog));
-            LogPacing(prevKind, prevJob, prevPanel, prevBeat, lastRunMs, now);
+            LogPacing(lastRunMs);
         }
 
         // Log only, never the status panel: throttling is common (mostly GC stalls the limiter drops). Only an
@@ -489,16 +491,16 @@ namespace IngameScript
         // message. prevKind names the run that armed it, since a back-off arms only in Observe off lastRunMs. Every
         // tick calls it, standing by too, so the counters never lag. The wall seconds since start, as the limiter's
         // startup allowance counts them, tell which cold run missed that allowance.
-        void LogPacing(RunKind prevKind, string job, string panel, bool beat, double lastRunMs, DateTime now)
+        void LogPacing(double lastRunMs)
         {
             var engaged = pacer.Backoffs > lastBackoffs;
             var throttled = pacer.Escalations > lastEscalations || pacer.Spikes > lastSpikes || engaged && gameSeconds - lastBackoffSec >= BackoffLogQuietSeconds;
-            var sinceStart = (now - startedAt).TotalSeconds;
+            var sinceStart = (runStart - startedAt).TotalSeconds;
             if (throttled || lastRunMs > settings[PeakMs] && sinceStart < StartupLogSeconds)
             {
-                if (panel != null) job = job == null ? panel : job + "+" + panel;
-                if (beat) job = job == null ? "beat" : job + "+beat";
-                Log((throttled ? "throttling " + CadenceLabel() + " (" : "slow (") + Profiler.Tag(prevKind) + " " + (job ?? "none") + " "
+                if (prevPanel != null) prevJob = prevJob == null ? prevPanel : prevJob + "+" + prevPanel;
+                if (prevBeat) prevJob = prevJob == null ? "beat" : prevJob + "+beat";
+                Log((throttled ? "throttling " + CadenceLabel() + " (" : "slow (") + Profiler.Tag(prevKind) + " " + (prevJob ?? "none") + " "
                     + lastRunMs.ToString("0.000") + "ms " + runInstructions + "i sim " + pacer.SimInstant.ToString("0.00") + ") +" + sinceStart.ToString("0") + "s");
             }
             if (engaged) lastBackoffSec = gameSeconds;
@@ -552,73 +554,61 @@ namespace IngameScript
                     ProbeScope();
                     if (!starting || !Room()) return false;
                 }
-                if (!driver.HasWork) StartCycle();
+                // Open a fresh cycle: the pooled phase jobs re-arm and queue up. The build's last step enqueues the
+                // ledger and the plan, the plan enqueues the SortJob, and FinishSort queues the bottle sweep when one
+                // is armed.
+                if (!driver.HasWork)
+                {
+                    buildCursor = 0;
+                    fetchJob.Requeue(driver);
+                    classifyJob.Requeue(driver);
+                    buildJob.Requeue(driver);
+                }
 
                 StepResult r;
                 bool drySweep;
                 do
                 {
                     var pass = driver.Current as SortJob;
-                    if (pass != null && !pass.Dry && settings[SortPass] > 0.0 && gameSeconds - sortPassStartSec >= settings[SortPass]) pass.Stop();
+                    if (pass != null && !pass.Dry && settings[SortPass] > 0.0 && gameSeconds - sortPassStartSec >= settings[SortPass]) { pass.Stop(); passCapped = true; }
                     var at = Runtime.CurrentInstructionCount;
                     r = driver.Step();
                     Measure(at);
                     lastJob = JobName(driver.LastCompleted ?? driver.Current);
                     if (driver.LastCompleted == craftJob) blueprintProbe.ProbeExecuted();
-                    // A sweep keeps the fast cadence throughout but never counts as moves: EndCycle's idle decision
-                    // follows the sort alone.
+                    // A sweep's moves never count: bottles are never urgent, so it runs at whatever cadence the sort left.
                     var bottleTick = driver.Current is BottleJob || driver.LastCompleted is BottleJob;
                     var sweep = (driver.LastCompleted ?? driver.Current) as BottleJob;
                     drySweep = sweep != null && sweep.Dry;
-                    if (bottleTick) activelyWorking = backlog = true;
+                    if (bottleTick) activelyWorking = true;
 
-                    if (r == StepResult.Fetched)
+                    // A classify batch is an allocation burst, armed like a heavy call so no two batches (nor a batch
+                    // and a transfer) fire back-to-back. A stall costs a transfer but is no progress, so it counts no
+                    // move: a stall-only cycle parks at idle rather than hammering a dead target. Filling a bottle is
+                    // an engine call that can cost ms on a loaded server, so it is paced like a transfer and draws no
+                    // panel in its run. A plan is usually cheap, but one where a discovery operation changes state
+                    // can cost several ms. A find arms nothing: it and its commit run back-to-back, and only the
+                    // commit is heavy.
+                    var kind = r == StepResult.Fetched ? RunKind.Fetch
+                        : r == StepResult.Classified ? (driver.Current == buildJob || driver.LastCompleted == buildJob ? RunKind.Build : RunKind.Scan)
+                        : r == StepResult.Moved || r == StepResult.Stalled ? RunKind.Transfer
+                        : r == StepResult.Refilled && !drySweep ? RunKind.Fill
+                        : r == StepResult.Planned ? RunKind.Plan : RunKind.Other;
+                    if (kind != RunKind.Other)
                     {
-                        lastTickKind = RunKind.Fetch;
+                        lastTickKind = kind;
                         pacer.NotifyHeavyFired();
                     }
-                    else if (r == StepResult.Classified)
+                    if ((r == StepResult.Moved || r == StepResult.Found) && !bottleTick)
                     {
-                        // An allocation burst, armed like a heavy call so no two batches (nor a batch and a transfer)
-                        // fire back-to-back.
-                        lastTickKind = driver.Current == buildJob || driver.LastCompleted == buildJob ? RunKind.Build : RunKind.Scan;
-                        pacer.NotifyHeavyFired();
-                    }
-                    else if (r == StepResult.Moved)
-                    {
-                        if (!bottleTick)
-                        {
-                            activelyWorking = true;
-                            // Mid-cycle too, so a dock unload speeds up at once rather than a whole slow cycle later.
-                            if (++movesThisCycle >= BacklogMoves) backlog = true;
-                        }
-                        lastTickKind = RunKind.Transfer;
-                        pacer.NotifyHeavyFired();
-                    }
-                    else if (r == StepResult.Stalled)
-                    {
-                        // A dead target costs a transfer but is no progress, so a stall-only cycle parks at idle
-                        // rather than hammering it at the fast cadence.
-                        lastTickKind = RunKind.Transfer;
-                        pacer.NotifyHeavyFired();
-                    }
-                    else if (r == StepResult.Refilled && !drySweep)
-                    {
-                        // Filling a bottle is an engine call that can cost ms on a loaded server, so it is paced like a
-                        // transfer and draws no panel in its run.
-                        lastTickKind = RunKind.Fill;
-                        pacer.NotifyHeavyFired();
-                    }
-                    else if (r == StepResult.Planned)
-                    {
-                        // Usually cheap, but a tick where a discovery operation changes state can cost several ms.
-                        lastTickKind = RunKind.Plan;
-                        pacer.NotifyHeavyFired();
-                    }
-                    else if (r == StepResult.Found && !bottleTick)
-                    {
-                        // No refractory: find and its commit run back-to-back; only the commit is heavy.
                         activelyWorking = true;
+                        // Mid-cycle too, so a dock unload speeds up at once rather than a whole slow cycle later.
+                        if (r == StepResult.Moved)
+                        {
+                            movesThisCycle++;
+                            if (gameSeconds - windowStartSec > BacklogWindowSeconds) { windowStartSec = gameSeconds; windowMoves = 0; }
+                            if (++windowMoves >= BacklogMoves) backlog = fastMoves = true;
+                        }
                     }
 
                     var sort = driver.LastCompleted as SortJob;
@@ -630,9 +620,27 @@ namespace IngameScript
                     }
                     if (sort != null) FinishSort(sort);
                     var bottles = driver.LastCompleted as BottleJob;
-                    if (bottles != null) FinishBottles(bottles);
-                    // A completion handler that enqueues a follow-up (bottles) keeps the cycle open.
-                    if (driver.LastCompleted != null && !driver.HasWork) EndCycle(dryEnd);
+                    if (bottles != null)
+                    {
+                        bottleStates.Begin();
+                        foreach (var name in bottles.StrandedTanks)
+                            bottleStates.Push("bottles stuck in " + name + " - storage full/unreachable");
+                        bottleStates.Commit();
+                        bottleTanks = null;
+                        if (!bottles.Dry) secsSinceBottleSweep = 0.0;
+                    }
+                    // A completion handler that enqueues a follow-up (bottles) keeps the cycle open. A finished cycle
+                    // keeps the fast cadence only for a backlog, as more may be waiting: a pass its cap cut short of a
+                    // lap, or without a cap, moves at a backlog's rate. A learn sweep moves nothing, yet the preview
+                    // should follow the user's rearranging promptly; nor does the dry cycle, yet the first real cycle
+                    // after it should run as eagerly as a start.
+                    if (driver.LastCompleted != null && !driver.HasWork)
+                    {
+                        cycleCount++;
+                        activelyWorking = movesThisCycle > 0 || learnMode || dryEnd;
+                        backlog = (settings[SortPass] > 0.0 ? passCapped : fastMoves) || learnMode || dryEnd;
+                        passCapped = fastMoves = false;
+                    }
                 }
                 // A method compiles on its first call, so a start's first steps are slow; several share a run for fewer
                 // runs over the spike bar. Never past a step that found or moved items (one transfer per run), except
@@ -642,28 +650,19 @@ namespace IngameScript
 
                 pacer.NotifyCleanRun();
             }
+            // Never fast-loop a crashing step: repeated crashes with no clean run between park us.
             catch (Exception e)
             {
-                HandleCrash(e);
+                ResetCycle();
+                pacer.NotifyCrash();
+                Log("step failed: " + e.Message);
             }
             return false;
         }
 
-        // Open a fresh cycle: the pooled phase jobs re-arm and queue up. The build's last step enqueues the ledger and
-        // the plan, the plan enqueues the SortJob, and FinishSort queues the bottle sweep when one is armed.
-        void StartCycle()
-        {
-            fetchJob.Rearm();
-            classifyJob.Rearm();
-            buildJob.Rearm();
-            buildCursor = 0;
-            driver.Enqueue(fetchJob);
-            driver.Enqueue(classifyJob);
-            driver.Enqueue(buildJob);
-        }
-
         // `learn`: enter the mode, or — already in it — run one more sweep and save. Entering drops the cycle and any
-        // discovery in flight, since nothing moves while learning.
+        // discovery in flight, since nothing moves while learning. The mode lives in memory only: a recompile leaves it
+        // and drops what was not saved, but the arrangement is still in the containers to teach again.
         string ToggleLearn()
         {
             if (leader != null) return RunOn("learn");
@@ -713,8 +712,7 @@ namespace IngameScript
             learnCursor = 0;
             learner.Begin();
             foreach (var pool in reservePools.Values) pool.BeginTally();
-            learnJob.Rearm();
-            driver.Enqueue(learnJob);
+            learnJob.Requeue(driver);
         }
 
         // One teacher's inventory per tick, then the preview — and, when saving, the save itself.
@@ -773,8 +771,7 @@ namespace IngameScript
             learnSkips.Begin();
             learnSkips.Commit();
             Log(outcome);
-            BuildEcho(outcome);
-            Echo(echoText);
+            ShowCommandResult(outcome);
         }
 
         string JobName(IStepJob job) =>
@@ -791,14 +788,18 @@ namespace IngameScript
                 body = phaseBody;
                 result = phaseResult;
             }
-            public void Rearm() => done = false;
+            public void Requeue(CycleDriver driver)
+            {
+                done = false;
+                driver.Enqueue(this);
+            }
             public bool IsDone => done;
             public StepResult Step() { if (body()) done = true; return result; }
         }
 
         bool FetchPhase()
         {
-            FetchBlocks();
+            FetchAll(blockBuffer);
             scopeBlocks = blockBuffer.Count;
             lastScopeProbeSec = gameSeconds;
             RefreshScope(scope);
@@ -831,8 +832,7 @@ namespace IngameScript
         void ProbeScope()
         {
             lastScopeProbeSec = gameSeconds;
-            scopeBuffer.Empty();
-            GridTerminalSystem.GetBlocksOfType<IMyTerminalBlock>(scopeBuffer);
+            FetchAll(scopeBuffer);
             RefreshScope(probeScope);
             lastTickKind = RunKind.Fetch;
             lastJob = "scope";
@@ -889,18 +889,22 @@ namespace IngameScript
             }
             planHalf = false;
             refinePlanner.Plan(productionLedger, productionFacts, refineryFeeds, ingotRoomProbe, DiscoverYieldSample);
-            // Before ore is spent a vanished deficit cancels the sample cheaply, but a fed one runs to completion: its
-            // held output counts as ledger stock and would otherwise close its own deficit mid-measure.
-            var sampleCommitted = yieldSample.Phase == YieldPhase.Feeding || yieldSample.Phase == YieldPhase.Measuring;
-            if (yieldSample.Active && (sampleCommitted || productionLedger.RefineDeficit(yieldSample.Ingot) >= 1.0)
-                && !refinePlanner.NeedYield.Contains(yieldSample.Ore)) refinePlanner.NeedYield.Push(yieldSample.Ore);
-            // While the sample runs its ore's blocked lines are false: the other refineries can't take it, and the
-            // delivered sample sits protected in the owned refinery's input, leaving loose stock short.
-            if (yieldSample.Active) DropStaleYieldLines(yieldSample.Ore);
             sampleReservedOres.Empty();
+            if (yieldSample.Active)
+            {
+                var ore = yieldSample.Ore;
+                // Before ore is spent a vanished deficit cancels the sample cheaply, but a fed one runs to completion:
+                // its held output counts as ledger stock and would otherwise close its own deficit mid-measure.
+                if ((yieldSample.Phase == YieldPhase.Feeding || yieldSample.Phase == YieldPhase.Measuring
+                    || productionLedger.RefineDeficit(yieldSample.Ingot) >= 1.0) && !refinePlanner.NeedYield.Contains(ore))
+                    refinePlanner.NeedYield.Push(ore);
+                // While the sample runs its ore's blocked lines are false: the other refineries can't take it, and the
+                // delivered sample sits protected in the owned refinery's input, leaving loose stock short.
+                DropStaleYieldLines(ore);
+                sampleReservedOres.Push(ore);
+            }
             foreach (var key in refinePlanner.NeedYield) sampleReservedOres.Push(key);
             foreach (var key in refinePlanner.UnderSampled) sampleReservedOres.Push(key);
-            if (yieldSample.Active) sampleReservedOres.Push(yieldSample.Ore);
             discovery.Reconcile(craftPlanner.NeedBlueprint, refinePlanner.NeedYield);
             PlanBlueprint();
             PlanYield();
@@ -915,7 +919,12 @@ namespace IngameScript
                 QueueDryRun();
                 return true;
             }
-            PersistTrackedDisassembler();
+            // Only on the acquire/release edge: a flush rewrites the whole Custom Data.
+            if (craftPlanner.TrackedDisassembler != persistedDisassembler)
+            {
+                persistedDisassembler = craftPlanner.TrackedDisassembler;
+                flushPending = true;
+            }
             if (QueueDryRun()) return true;
             cycleRouting.Forget();
             if (craftPlanner.Actions.Count > 0)
@@ -964,14 +973,6 @@ namespace IngameScript
             return false;
         }
 
-        // Only on the acquire/release edge: a flush rewrites the whole Custom Data.
-        void PersistTrackedDisassembler()
-        {
-            if (craftPlanner.TrackedDisassembler == persistedDisassembler) return;
-            persistedDisassembler = craftPlanner.TrackedDisassembler;
-            flushPending = true;
-        }
-
         void PlanBlueprint()
         {
             if (discovery.HasParkedBlueprint)
@@ -1008,7 +1009,7 @@ namespace IngameScript
             discovery.Resolve(KnowledgeKind.Blueprint, item);
             blueprintProbe.Reset();
             Log("learned blueprint " + item + " = " + blueprint);
-            if (productionFacts.TakeDirty()) flushPending = true;
+            flushPending |= productionFacts.TakeDirty();
         }
 
         void PlanYield()
@@ -1030,7 +1031,9 @@ namespace IngameScript
             ReadInventory(refinery.Output, yieldOutput);
             double oreInput;
             yieldInput.Get(yieldSample.Ore, out oreInput);
-            var learned = yieldSample.Advance(refinery.Block.IsWorking, Total(yieldInput), oreInput, yieldOutput,
+            var inputTotal = 0.0;
+            foreach (var amount in yieldInput.Values) inputTotal += amount;
+            var learned = yieldSample.Advance(refinery.Block.IsWorking, inputTotal, oreInput, yieldOutput,
                 DiscoverYieldSample, DiscoverYieldFloor, gameSeconds);
             if (!yieldSample.Active)
             {
@@ -1049,7 +1052,7 @@ namespace IngameScript
             refinePlanner.NeedYield.Remove(ore);
             DropStaleYieldLines(ore);
             Log("learned yield " + ore);
-            if (productionFacts.TakeDirty()) flushPending = true;
+            flushPending |= productionFacts.TakeDirty();
         }
 
         void DropStaleYieldLines(string ore)
@@ -1058,6 +1061,8 @@ namespace IngameScript
             refinePlanner.Blocked.Remove(RefinePlanner.NeedOreLine(DiscoverYieldSample, ore));
         }
 
+        // Unknown-yield ores that yield learning waits on are withheld from open greedy feeds so the sample can build
+        // up. The set is empty without demand, so unknown ores (e.g. a modded processor's fuel) feed freely.
         bool OpenRefineryTakes(string key)
         {
             List<OreYield> outputs;
@@ -1083,21 +1088,15 @@ namespace IngameScript
             {
                 var key = ItemKey.Of(item.Type);
                 double amount;
-                into[key] = (into.Get(key, out amount) ? amount : 0.0) + (double)item.Amount;
+                into.Get(key, out amount);   // 0 when absent
+                into[key] = amount + (double)item.Amount;
             }
         }
 
-        static double Total(Dictionary<string, double> items)
+        void FetchAll(List<IMyTerminalBlock> into)
         {
-            var total = 0.0;
-            foreach (var amount in items.Values) total += amount;
-            return total;
-        }
-
-        void FetchBlocks()
-        {
-            blockBuffer.Empty();
-            GridTerminalSystem.GetBlocksOfType<IMyTerminalBlock>(blockBuffer);
+            into.Empty();
+            GridTerminalSystem.GetBlocksOfType<IMyTerminalBlock>(into);
         }
 
         // The reserve intakes go after the feeds: acceptor order is the routing tie-break.
@@ -1121,8 +1120,7 @@ namespace IngameScript
                 // startup allowance.
                 if (leader == null || !warmedUp)
                 {
-                    planJob.Rearm();
-                    driver.Enqueue(planJob);   // it enqueues the craft actions and the sort
+                    planJob.Requeue(driver);   // it enqueues the craft actions and the sort
                 }
             }
             movesThisCycle = 0;
@@ -1136,15 +1134,11 @@ namespace IngameScript
             reserveLcds = scan.ReserveLcds;
             stockLcds = scan.StockLcds;
             lights = scan.Lights;
-            BuildBottleSweep(scan.Tanks);
-        }
-
-        // Null bottleTanks means no sweep this cycle, so FinishSort ends the cycle normally.
-        void BuildBottleSweep(List<IMyGasTank> tanks)
-        {
+            lightScreens = scan.LightScreens;
+            // Null bottleTanks means no sweep this cycle, so FinishSort ends the cycle normally.
             bottleTanks = null;
-            if (settings[BottleSweep] <= 0.0 || secsSinceBottleSweep < settings[BottleSweep] * 60.0 || tanks.Count == 0) return;
-            bottleTanks = Stations(tanks);
+            if (settings[BottleSweep] <= 0.0 || secsSinceBottleSweep < settings[BottleSweep] * 60.0 || scan.Tanks.Count == 0) return;
+            bottleTanks = Stations(scan.Tanks);
             if (bottleTanks.Count == 0) bottleTanks = null;
         }
 
@@ -1171,7 +1165,7 @@ namespace IngameScript
                     harvestedAt[due.Value] = gameSeconds;
             if (!job.Dry) sortStart = job.NextStart;
             lapFinished += walked;
-            if (lapFinished >= sortSources.Count || job.Dry)
+            if (lapFinished >= n || job.Dry)
             {
                 // Two channels because a missing route already shows as its category's ──no route── row. Unreachables
                 // are keyed by target and category, so a container filtering only some categories reports each.
@@ -1180,6 +1174,9 @@ namespace IngameScript
                 foreach (var cat in lapNoRoute) noRouteStates.Push("no route for " + cat + " - add [SHEPHERD:" + cat + "]");
                 foreach (var u in lapUnreachable)
                     unreachableStates.Push("can't reach " + u.Target + " for " + u.Category + " - check conveyor/sorter");
+                foreach (var pool in reservePools.Values)
+                    foreach (var key in pool.NoRoom)
+                        if (!pool.Room.Contains(key)) unreachableStates.Push("reserve " + ReservePool.Label(pool.Name) + " full - no room for " + key);
                 noRouteStates.Commit();
                 unreachableStates.Commit();
                 ResetLap();
@@ -1193,42 +1190,6 @@ namespace IngameScript
             driver.Enqueue(new BottleJob(sortSources, bottleTanks, ExamineBudget) { Full = full });
             activelyWorking = true;
             Log("refilling bottles (" + bottleTanks.Count + " tank" + (bottleTanks.Count == 1 ? "" : "s") + ")");
-        }
-
-        void FinishBottles(BottleJob job)
-        {
-            LogBottleStranded(job.StrandedTanks);
-            bottleTanks = null;
-            if (!job.Dry) secsSinceBottleSweep = 0.0;
-        }
-
-        void LogBottleStranded(List<string> current)
-        {
-            bottleStates.Begin();
-            foreach (var name in current)
-                bottleStates.Push("bottles stuck in " + name + " - storage full/unreachable");
-            bottleStates.Commit();
-        }
-
-        // Only a backlog keeps the fast cadence, as more may be waiting. The dry cycle moves nothing, yet the first real
-        // cycle after it should run as eagerly as a start.
-        void EndCycle(bool eager)
-        {
-            cycleCount++;
-            activelyWorking = movesThisCycle > 0 || learnMode || eager;
-            // A learn sweep moves nothing, yet the preview should follow the user's rearranging promptly.
-            backlog = movesThisCycle >= BacklogMoves || learnMode || eager;
-        }
-
-        // The limiter's last warning: drop the work, hold every heavy call and park until the offense window ages out.
-        // A stand-down is pacing, not a fault, so discovery survives it; its state is rebuilt into fresh feeds every
-        // cycle.
-        void HandleGracefulShutDown(string argument)
-        {
-            pacer.StandDown();
-            ResetWork();
-            ApplyCadence(pacer.NextCadence(false));
-            Log("standing down (" + argument + ")");
         }
 
         // Every PB advertises whatever its state, so each reaches the same verdict on its own. Entering stand-by drops
@@ -1298,7 +1259,7 @@ namespace IngameScript
             bottleTanks = null;
             classifyCursor.Reset();
             ResetLap();
-            activelyWorking = backlog = false;
+            activelyWorking = backlog = passCapped = fastMoves = false;
             // A queued probe's append rode the CraftJob just dropped and nothing re-issues it, so it would wait forever.
             if (blueprintProbe.Phase == BlueprintPhase.Queued) blueprintProbe.Reset();
         }
@@ -1307,26 +1268,19 @@ namespace IngameScript
         {
             lapNoRoute.Empty();
             lapUnreachable.Empty();
+            foreach (var pool in reservePools.Values)
+            {
+                pool.Room.Empty();
+                pool.NoRoom.Empty();
+            }
             lapFinished = 0;
         }
 
         // Keep messages short: string literals ship verbatim under minify.
-        void Log(string message)
-        {
-            var line = Clock.HmsCentis(CurrentTime()) + " " + message;
-            messageLog.Push(line);
-        }
+        void Log(string message) => messageLog.Push(Clock.HmsCentis(CurrentTime()) + " " + message);
 
         // A server has no useful local time zone. Display only: never gates a decision.
         DateTime CurrentTime() => DateTime.UtcNow.AddHours(settings[UtcOffset]);
-
-        // Never fast-loop a crashing step: repeated crashes with no clean run between park us.
-        void HandleCrash(Exception e)
-        {
-            ResetCycle();
-            pacer.NotifyCrash();
-            Log("step failed: " + e.Message);
-        }
 
         // Update100 is only for the safety parks: idle at Update10 notices new work (a ship docking) in seconds, and
         // idle runs are too cheap for the extra wakes to matter against the limiter's bars.
@@ -1353,30 +1307,23 @@ namespace IngameScript
             reservePools.Empty();
             reserveFillPools.Empty();
             reserveFills.Empty();
-            categoryOverrides.Clear();
+            categoryOverrides.Entries.Empty();
             productionFacts.ClearLearned();
-            craftPlanner.TrackedDisassembler = 0;
-            persistedDisassembler = 0;
+            craftPlanner.TrackedDisassembler = persistedDisassembler = 0;
             lastFlushSignature = "";
             for (var i = 0; i < settings.Length; i++) settings[i] = SettingRules[3 * i + 2];
             ApplyPacerSettings();
             var cd = loadedConfig = Me.CustomData;
             // A fresh PB has empty Custom Data, which MyIni rejects — that is not an error, just "no config yet",
             // so say so plainly; the save tick then writes the settings with their defaults.
-            if (string.IsNullOrEmpty(cd) || cd.Trim().Length == 0)
+            if (string.IsNullOrWhiteSpace(cd))
             {
                 fillSettings = flushPending = true;
                 return "no config (Custom Data empty)";
             }
 
-            var doc = new MyIniDocument();
-            string error;
-            if (!doc.TryParse(cd, out error))
-            {
-                Log("bad Custom Data: " + error);
-                return "config parse failed";
-            }
-            var store = new ConfigStore(doc, CategoriesSection, ProductionSection, RecipesSection, YieldsSection);
+            var store = ParseConfig(cd, "bad Custom Data: ");
+            if (store == null) return "config parse failed";
 
             var sections = new List<string>();
             store.SectionNames(sections);
@@ -1384,14 +1331,17 @@ namespace IngameScript
             quotaStates.Begin();
             foreach (var section in sections)
             {
-                string poolName;
-                if (!TryReservePool(section, out poolName)) continue;
+                // The name after ':' is verbatim: it must equal the tag's pool.
+                if (section == null || !section.StartsAnyCase("Reserve")) continue;
+                var after = section.Cut("Reserve".Length);
+                var poolName = after.Length == 0 ? "" : after[0] == ':' ? after.Cut(1) : null;
+                if (poolName == null) continue;
                 var pool = GetOrAddPool(poolName);
                 foreach (var pair in store.ReadSection(section))
                 {
                     if (pair.Key == ReservePool.DockedKey)
                     {
-                        if (!bool.TryParse(pair.Value, out pool.Docked)) Log("bad setting '" + pair.Key + "=" + pair.Value + "' in [" + section + "]");
+                        if (!bool.TryParse(pair.Value, out pool.Docked)) LogBad("setting", pair, section);
                         continue;
                     }
                     Quota q;
@@ -1410,7 +1360,7 @@ namespace IngameScript
                                 quotaStates.Push("A inert on " + key + "L - ingots never disassemble");
                         }
                     }
-                    else Log("bad quota '" + pair.Key + "=" + pair.Value + "' in [" + section + "]");
+                    else LogBad("quota", pair, section);
                 }
             }
             quotaStates.Commit();
@@ -1419,7 +1369,7 @@ namespace IngameScript
             foreach (var pair in store.ReadSection(CategoriesSection))
             {
                 if (Category.IsValidOverride(pair.Key, pair.Value)) { categoryOverrides.Set(pair.Key, pair.Value); overrideCount++; }
-                else Log("bad category '" + pair.Key + "=" + pair.Value + "' in [" + CategoriesSection + "]");
+                else LogBad("category", pair, CategoriesSection);
             }
 
             // An unknown key is reported, not skipped, so a typo (Priority=) can't silently leave the default. A
@@ -1436,7 +1386,7 @@ namespace IngameScript
                     : IsSwitch(i) ? bool.TryParse(pair.Value, out b)
                     : double.TryParse(pair.Value, out v) && v >= SettingRules[3 * i] && v <= SettingRules[3 * i + 1];
                 if (ok) settings[i] = i == Priority ? n : IsSwitch(i) ? (b ? 1 : 0) : v;
-                else Log("bad setting '" + pair.Key + "=" + pair.Value + "' in [" + SettingsSection + "]");
+                else LogBad("setting", pair, SettingsSection);
             }
             // Resuming below the park bar would let one sample park and the next resume, round and round.
             if (settings[ResumeSim] < settings[ParkSim])
@@ -1448,11 +1398,10 @@ namespace IngameScript
             ApplyPacerSettings();
             // Only asks: this document is discarded, and the write rides the save tick like every other flush.
             SettingsEntries();
-            if (store.AddMissing(SettingsSection, settingsEntries)) fillSettings = flushPending = true;
+            if (store.AddMissing(SettingsSection, configEntries)) fillSettings = flushPending = true;
 
             // Re-seed the craft tracking state from disk: a recompile must tell OUR disassembler from a user's
             // deliberate Disassembly mode, and a hand-deleted entry must actually release the assembler.
-            craftPlanner.TrackedDisassembler = 0;
             foreach (var pair in store.ReadSection(ProductionSection))
             {
                 long id;
@@ -1465,66 +1414,79 @@ namespace IngameScript
             foreach (var pair in store.ReadSection(RecipesSection))
             {
                 if (productionFacts.LoadRecipe(pair.Key, pair.Value)) factCount++;
-                else Log("bad recipe '" + pair.Key + "=" + pair.Value + "'");
+                else LogBad("recipe", pair);
             }
             foreach (var pair in store.ReadSection(YieldsSection))
             {
                 if (productionFacts.LoadYield(pair.Key, pair.Value)) factCount++;
-                else Log("bad yield '" + pair.Key + "=" + pair.Value + "'");
+                else LogBad("yield", pair);
             }
 
-            foreach (var pool in reservePools.Values) pool.RecomputeCategories(categoryOverrides);
-            RebuildReserveFillEntries();
+            // Only a reload changes the pool set, so a status render just refills fractions and never allocates.
+            foreach (var pool in reservePools.Values)
+            {
+                pool.RecomputeCategories(categoryOverrides);
+                if (pool.QuotaCount == 0) continue;
+                reserveFillPools.Push(pool);
+                reserveFills.Push(new CategoryFill(ReservePool.Label(pool.Name)));
+            }
             lastFlushSignature = store.Signature();
             return "reloaded " + reservePools.Count + " pool" + (reservePools.Count == 1 ? "" : "s")
-                 + ", " + quotaCount + " quotas, " + overrideCount + " overrides, " + factCount + " facts"
                  // Said outright, since a setting that didn't take shows only as behaviour that didn't change.
-                 + "\npriority " + settings[Priority] + (On(FactionShare) ? ", factionShare" : "") + (On(DockedProduction) ? ", dockedProduction" : "")
+                 + ", " + quotaCount + " quotas, " + overrideCount + " overrides, " + factCount + " facts\npriority " + settings[Priority] + (On(FactionShare) ? ", factionShare" : "") + (On(DockedProduction) ? ", dockedProduction" : "")
                  + (On(DockedFuel) ? ", dockedFuel" : "") + (On(AutoUnload) ? ", autoUnloadShip" : "")
+                 + (On(FeedCoMgToD2) ? ", feedCoMgToD2Processor" : "")
                  + "\npeakMs " + settings[PeakMs] + ", parkSim " + settings[ParkSim] + ", resumeSim " + settings[ResumeSim]
-                 + ", backoffSim " + settings[BackoffSim]
+                 + ", parkCalmSeconds " + settings[ParkCalm] + ", backoffSim " + settings[BackoffSim]
                  + "\nspikeMs " + settings[SpikeMs] + ", spikeWindowSeconds " + settings[SpikeWindow] + ", startupSeconds " + settings[Startup]
                  + "\nfill % " + settings[ReactorFill] + "/" + settings[GasGenFill] + "/" + settings[RefineryFill]
                  + ", bottles " + settings[BottleSweep] + " min, pass " + settings[SortPass] + " s, UTC" + (settings[UtcOffset] < 0 ? "" : "+") + settings[UtcOffset]
                  + ", wrap " + settings[StatusWrap];
         }
 
-        static bool IsSwitch(int setting) => setting > Priority && setting <= AutoUnload;
+        void LogBad(string what, KeyValuePair<string, string> pair, string section = null) =>
+            Log("bad " + what + " '" + pair.Key + "=" + pair.Value + "'" + (section != null ? " in [" + section + "]" : ""));
+
+        bool IsSwitch(int setting) => setting > Priority && setting <= FeedCoMgToD2;
 
         bool On(int setting) => settings[setting] != 0;
 
         void ApplyPacerSettings()
         {
-            pacer.SetBars(stats.BarMs = settings[PeakMs], settings[ParkSim], settings[ResumeSim], settings[BackoffSim]);
-            pacer.SetSpike(settings[SpikeMs], settings[SpikeWindow]);
+            pacer.BreachMs = stats.BarMs = settings[PeakMs];
+            pacer.ParkSim = settings[ParkSim];
+            pacer.ResumeSim = settings[ResumeSim];
+            pacer.BackoffSim = settings[BackoffSim];
+            pacer.SpikeMs = settings[SpikeMs];
+            pacer.SpikeWindowSec = settings[SpikeWindow];
+            pacer.ParkCalmSec = settings[ParkCalm];
         }
 
         // The one writer of Me.CustomData. It re-parses the live document so the user's sections and comments survive,
         // and a parse failure aborts rather than clobbering the user's file. Dry builds the text and keeps nothing.
         void FlushConfig(bool dry)
         {
-            var doc = new MyIniDocument();
-            string error;
-            if (!doc.TryParse(Me.CustomData, out error)) { Log("can't save config: " + error); return; }
-            var store = new ConfigStore(doc, CategoriesSection, ProductionSection, RecipesSection, YieldsSection);
+            var store = ParseConfig(Me.CustomData, "can't save config: ");
+            if (store == null) return;
             var learned = learnCommit && !dry;
             // The override map changes only on leaving learn mode; rewriting it at any other flush would delete lines
             // added since the last reload — a hand edit, or another program's — before a reload could read them.
             if (learned) store.MergeSection(CategoriesSection, categoryOverrides.Entries);
-            productionEntries.Empty();
+            configEntries.Empty();
             if (persistedDisassembler != 0)
-                productionEntries.Push(new KeyValuePair<string, string>(DisassemblerKey, persistedDisassembler.ToString()));
-            store.MergeSection(ProductionSection, productionEntries);
-            productionFacts.RecipeEntries(productionEntries);
-            store.MergeSection(RecipesSection, productionEntries);
-            productionFacts.YieldEntries(productionEntries);
-            store.MergeSection(YieldsSection, productionEntries);
+                configEntries.Push(new KeyValuePair<string, string>(DisassemblerKey, persistedDisassembler.ToString()));
+            store.MergeSection(ProductionSection, configEntries);
+            productionFacts.RecipeEntries(configEntries);
+            store.MergeSection(RecipesSection, configEntries);
+            productionFacts.YieldEntries(configEntries);
+            store.MergeSection(YieldsSection, configEntries);
             // The signature covers only the managed sections, so learned reserve lines force the write.
             if (learned) foreach (var line in learner.QuotaLines) store.SetItem(line.Section, line.Key, line.Value);
-            if (!dry) learnCommit = false;
             SettingsEntries();
-            var filled = (fillSettings || dry) && store.AddMissing(SettingsSection, settingsEntries);
-            if (!dry) fillSettings = false;
+            // The fill uses the values the reload read, so only the flush right after it may fill: a later flush (a
+            // learned fact) could re-add a line the user has since deleted.
+            var filled = (fillSettings || dry) && store.AddMissing(SettingsSection, configEntries);
+            if (!dry) learnCommit = fillSettings = false;
             var signature = store.Signature();
             if (dry) { store.ToText(); return; }
             if (signature == lastFlushSignature && !learned && !filled) return;
@@ -1533,24 +1495,23 @@ namespace IngameScript
             lastFlushSignature = signature;
         }
 
+        // Null, logged with the parser's error, when the text doesn't parse.
+        ConfigStore ParseConfig(string text, string failure)
+        {
+            var doc = new MyIniDocument();
+            string error;
+            if (doc.TryParse(text, out error)) return new ConfigStore(doc, CategoriesSection, ProductionSection, RecipesSection, YieldsSection);
+            Log(failure + error);
+            return null;
+        }
+
         // AddMissing writes only the keys the user left out, so what lands in Custom Data is each one's default.
         void SettingsEntries()
         {
-            settingsEntries.Empty();
+            configEntries.Empty();
             for (var i = 0; i < settings.Length; i++)
                 // bool.ToString() is "False"; the README uses lower case.
-                settingsEntries.Push(new KeyValuePair<string, string>(SettingKeys[i], IsSwitch(i) ? (On(i) ? "true" : "false") : settings[i].ToString()));
-        }
-
-        // The name after ':' is verbatim: it must equal the tag's pool.
-        static bool TryReservePool(string section, out string pool)
-        {
-            pool = null;
-            if (section == null || !section.StartsAnyCase("Reserve")) return false;
-            var after = section.Cut("Reserve".Length);
-            if (after.Length == 0) { pool = ""; return true; }
-            if (after[0] == ':') { pool = after.Cut(1); return true; }
-            return false;
+                configEntries.Push(new KeyValuePair<string, string>(SettingKeys[i], IsSwitch(i) ? (On(i) ? "true" : "false") : settings[i].ToString()));
         }
 
         ReservePool GetOrAddPool(string name)
@@ -1560,20 +1521,7 @@ namespace IngameScript
             return pool;
         }
 
-        // Only a reload changes the pool set, so a status render just refills fractions and never allocates.
-        void RebuildReserveFillEntries()
-        {
-            reserveFillPools.Empty();
-            reserveFills.Empty();
-            foreach (var pool in reservePools.Values)
-            {
-                if (pool.QuotaCount == 0) continue;
-                reserveFillPools.Push(pool);
-                reserveFills.Push(new CategoryFill(ReservePool.Label(pool.Name)));
-            }
-        }
-
-        static readonly string[] Panels = { "status", "debug", "log", "levels", "stock" };
+        readonly string[] Panels = { "status", "debug", "log", "levels", "stock" };
 
         int PanelCount() => 3 + (reserveLcds?.Count ?? 0) + (stockLcds?.Count ?? 0);
 
@@ -1592,7 +1540,8 @@ namespace IngameScript
         }
 
         // Reads the ledger's stock tally, so it walks no inventory; a half-walked tally keeps the last frame. The keys
-        // are retaken here, not on the plan tick, which can already run long.
+        // are retaken here once per completed tally, not on the plan tick, which can already run long, and sorted so
+        // the panel order doesn't shuffle between cycles.
         void RenderStockLcd(Destination lcd)
         {
             if (!ledgerJob.IsDone) return;
@@ -1608,7 +1557,8 @@ namespace IngameScript
             foreach (var category in lcd.AcceptedCategories)
                 LevelsView.Render(renderBuffer, category, stockKeys, stockCategories, productionLedger);
             if (lcd.IsCatchAll) LevelsView.Render(renderBuffer, null, stockKeys, stockCategories, productionLedger);
-            WriteSurface(lcd.Block, renderBuffer.Length > 0 ? renderBuffer.ToString() : "name a category", true);
+            if (renderBuffer.Length == 0) renderBuffer.Put("name a category");
+            WriteSurface(lcd.Surface);
         }
 
         // A bare tag means the default pool, as for a reserve container, never every pool: the status panel is the
@@ -1620,7 +1570,7 @@ namespace IngameScript
             if (reservePools.Get(lcd.Pool, out pool) && (pool.QuotaCount > 0 || pool.Containers > 0))
                 LevelsView.Render(renderBuffer, pool);
             else renderBuffer.Put(ReservePool.Label(lcd.Pool)).Put(" · no quotas, no container");
-            WriteSurface(lcd.Block, renderBuffer.ToString(), true);
+            WriteSurface(lcd.Surface);
         }
 
         // Drawn only while the leader is on another construct: the leader draws just its own construct's panels, so a
@@ -1635,16 +1585,14 @@ namespace IngameScript
             if (statusLcd == null) return;
             StatusView.Render(renderBuffer, ScriptVersion, Me.CustomName, "standing by", Clock.Hms(CurrentTime()), null, null, standbyMessages,
                 -1, false, (int)settings[StatusWrap]);
-            WriteSurface(statusLcd, renderBuffer.ToString(), true);
+            WriteSurface(statusLcd);
         }
 
         void RenderDebugLcd()
         {
-            Profiler.Render(renderBuffer, ScriptVersion, Me.CustomName, DebugState(), CadenceLabel(), cycleCount, lastManaged, lastDest, pacer.Backoffs, pacer.BackoffTime, pacer.Waries, pacer.WaryTime, pacer.SimInstant, pacer.SimAvg, stats);
-            WriteSurface(debugLcd, renderBuffer.ToString(), true); // monospace → the table columns line up
+            Profiler.Render(renderBuffer, ScriptVersion, Me.CustomName, leader != null ? "standing by" : Health(true), CadenceLabel(), cycleCount, lastManaged, lastDest, pacer, stats);
+            WriteSurface(debugLcd); // monospace → the table columns line up
         }
-
-        string DebugState() => leader != null ? "standing by" : Health(true);
 
         // A breach back-off is common (mostly GC stalls the limiter drops), so THROTTLED would be noise on the status panel.
         string Health(bool debug) =>
@@ -1662,8 +1610,8 @@ namespace IngameScript
         {
             if (logLcd == null || !messageLog.Dirty) return;
             messageLog.Render(renderBuffer);
-            WriteSurface(logLcd, renderBuffer.ToString(), false);
-            messageLog.ClearDirty();
+            WriteSurface(logLcd, false);
+            messageLog.Dirty = false;
         }
 
         void RenderStatusLcd()
@@ -1671,18 +1619,32 @@ namespace IngameScript
             PaintLights(pacer.Halted || pacer.StandingDown ? Color.Red : learnMode || NeedsReading() ? Color.Yellow : Color.Lime);
             if (statusLcd == null) return;
             BuildCategoryFills();
-            BuildReserveFills();
+            // HasRoute=false marks a pool with only All quotas, rendered as a marker rather than a bar.
+            for (var i = 0; i < reserveFillPools.Count; i++)
+            {
+                double fraction;
+                reserveFills[i].HasRoute = reserveFillPools[i].TryQuotaFill(out fraction);
+                reserveFills[i].Fraction = fraction;
+            }
             StatusView.Render(renderBuffer, ScriptVersion, Me.CustomName, Health(false), Clock.Hms(CurrentTime()), categoryFills, reserveFills, statusMessages,
                 markCheck.Controlled, craftPlanner.TrackedDisassembler != 0, (int)settings[StatusWrap]);
-            WriteSurface(statusLcd, renderBuffer.ToString(), true);
+            WriteSurface(statusLcd);
         }
 
-        // Write-on-change, as Color syncs to every client.
+        // Write-on-change, as Color syncs to every client. A screen's setters skip an unchanged value themselves; its
+        // background shows only in text mode, and its text stays the player's. Black text reads on all three colours;
+        // white washes out on green and yellow.
         void PaintLights(Color colour)
         {
-            if (lights != null)
-                foreach (var light in lights)
-                    if (light.Color != colour) light.Color = colour;
+            if (lights == null) return;
+            foreach (var light in lights)
+                if (light.Color != colour) light.Color = colour;
+            foreach (var screen in lightScreens)
+            {
+                screen.ContentType = ContentType.TEXT_AND_IMAGE;
+                screen.BackgroundColor = colour;
+                screen.FontColor = Color.Black;
+            }
         }
 
         // Crafting and refining lines are the panel's normal work, not something to read.
@@ -1696,7 +1658,7 @@ namespace IngameScript
         // A coarse volume readout, not a placement decision, so no CanItemsBeAdded probe.
         void BuildCategoryFills()
         {
-            foreach (var f in categoryFills) { f.Cur = 0.0; f.Max = 0.0; f.Explicit = false; }
+            foreach (var f in categoryFills) { f.Cur = f.Max = 0.0; f.Explicit = false; }
             var catchCur = 0.0;
             var catchMax = 0.0;
             var haveCatchAll = false;
@@ -1716,13 +1678,13 @@ namespace IngameScript
                 }
 
             var catchFraction = catchMax > 0.0 ? catchCur / catchMax : 0.0;
+            // A row of its own wins; else the catch-all's figure stands in, the catch-all row's own included.
             foreach (var f in categoryFills)
             {
-                f.Overflow = false;
-                if (f == catchAllRow) { f.HasRoute = true; f.Fraction = catchFraction; }
-                else if (f.Explicit) { f.HasRoute = true; f.Fraction = f.Max > 0.0 ? f.Cur / f.Max : 0.0; }
-                else if (haveCatchAll) { f.HasRoute = true; f.Overflow = true; f.Fraction = catchFraction; }
-                else { f.HasRoute = false; f.Fraction = 0.0; }
+                var own = f.Explicit && f != catchAllRow;
+                f.HasRoute = own || f == catchAllRow || haveCatchAll;
+                f.Overflow = !own && f != catchAllRow && haveCatchAll;
+                f.Fraction = own ? (f.Max > 0.0 ? f.Cur / f.Max : 0.0) : f.HasRoute ? catchFraction : 0.0;
             }
         }
 
@@ -1750,26 +1712,13 @@ namespace IngameScript
                     if (dest.IsCatchAll) { categoryFills.Push(catchAllRow); break; }
         }
 
-        // HasRoute=false marks a pool with only All quotas, rendered as a marker rather than a bar.
-        void BuildReserveFills()
-        {
-            for (var i = 0; i < reserveFillPools.Count; i++)
-            {
-                var f = reserveFills[i];
-                double fraction;
-                f.HasRoute = reserveFillPools[i].TryQuotaFill(out fraction);
-                f.Fraction = fraction;
-            }
-        }
-
         // Text, not sprites: a single WriteText is cheap and atomic, unlike a sprite DrawFrame.
-        static void WriteSurface(IMyTerminalBlock block, string text, bool monospace)
+        void WriteSurface(IMyTextSurface surface, bool monospace = true)
         {
-            var surface = block as IMyTextSurface ?? (block as IMyTextSurfaceProvider)?.GetSurface(0);
             if (surface == null) return;
             if (surface.ContentType != ContentType.TEXT_AND_IMAGE) surface.ContentType = ContentType.TEXT_AND_IMAGE;
             if (monospace && surface.Font != "Monospace") surface.Font = "Monospace";
-            surface.WriteText(text);
+            surface.WriteText(renderBuffer.ToString());
         }
 
         // Stable, re-emitted verbatim once per run: SE clears the pane each run and every Echo appends, so live text
@@ -1822,7 +1771,7 @@ namespace IngameScript
                 AddSource(mb.Output, outMode, null, LedgerKind.Plain, null);
             }
             var assembler = mb.Block as IMyAssembler;
-            if (assembler != null) builtAssemblers.Push(new AssemblerState(assembler, mb.Construct, mb.Mark, productionQueueBuffer, itemBuffer, upgradeBuffer));
+            if (assembler != null) builtAssemblers.Push(new AssemblerState { Assembler = assembler, Construct = mb.Construct, Mark = mb.Mark, QueueBuffer = productionQueueBuffer, ItemBuffer = itemBuffer, Upgrades = upgradeBuffer });
         }
 
         // A fed home machine loses its conveyor push/pull so the game stops topping it past our target; a docked one
@@ -1832,18 +1781,19 @@ namespace IngameScript
             if (kind == FeedKind.None) return;
             var category = Roles.FeedCategoryFor(kind);
             if (category == null) return;
-            var pct = FillPctFor(kind);
+            var pct = settings[(int)kind];
             if (pct <= 0.0) return;
             // Yield learning keeps its refinery's feed even when it is off: the sample reports the stop itself.
             var learning = yieldSample.Active && yieldSample.RefineryId == mb.Block.EntityId;
             if (!learning && !Roles.IsOperational(mb.Block)) return;
             if (!mb.Docked) Roles.DisableConveyorSystem(mb.Block);
-            var target = learning && (yieldSample.Phase == YieldPhase.Ready || yieldSample.Phase == YieldPhase.Feeding)
-                ? (double)(float)mb.Input.MaxVolume : pct / 100.0 * (double)(float)mb.Input.MaxVolume;
+            var target = (learning && (yieldSample.Phase == YieldPhase.Ready || yieldSample.Phase == YieldPhase.Feeding)
+                ? 1.0 : pct / 100.0) * (double)(float)mb.Input.MaxVolume;
             // Greedy-feeding an ore yield learning waits on burns the sample unmeasured and holds loose stock below
             // the evidence floor forever, since machine inputs are ledger-protected.
             var feed = new MachineFeed(mb.Input, mb.Block.EntityId, mb.Block.CustomName, category, target,
-                kind == FeedKind.Refinery ? openRefineryTakes : null, learning ? null : levelFills[(int)kind]);
+                kind == FeedKind.Refinery ? openRefineryTakes : null, learning ? null : levelFills[(int)kind],
+                kind == FeedKind.Refinery && Roles.MakesDeuterium(mb.Block), On(FeedCoMgToD2));
             if (learning) yieldSample.Bind(feed);
             acceptors.Push(feed);
             if (kind == FeedKind.Refinery) refineryFeeds.Push(feed);
@@ -1867,6 +1817,7 @@ namespace IngameScript
             shipPoolStates.Begin();
             foreach (var pool in reservePools.Values) pool.Containers = 0;
             homePools.Empty();
+            foreach (var note in scan.Notes) reserveStates.Push(note);
             foreach (var reserve in scan.Reserves)
             {
                 if (reserve.DualRole) reserveStates.Push(reserve.Block.CustomName + ": reserve ignores its [SHEPHERD:] tag");
@@ -1891,15 +1842,12 @@ namespace IngameScript
             shipPoolStates.Commit();
         }
 
-        double FillPctFor(FeedKind kind) =>
-            kind == FeedKind.Reactor ? settings[ReactorFill]
-          : kind == FeedKind.GasGen ? settings[GasGenFill]
-          : settings[RefineryFill];
-
         // A fed machine's input is spoken for, so it is never disassembly surplus; a working refinery's ore also counts
         // as incoming ingots. A machine tagged catch-all stays a machine: feed protection outranks a stock-LCD readout.
-        static LedgerKind LedgerKindFor(ManagedBlock mb, FeedKind kind) =>
-            kind == FeedKind.Refinery && Roles.IsOperational(mb.Block) ? LedgerKind.Refining
+        // Cobalt or magnesium fed to the deuterium processor would count as their ingots, which it never makes.
+        LedgerKind LedgerKindFor(ManagedBlock mb, FeedKind kind) =>
+            kind == FeedKind.Refinery && Roles.IsOperational(mb.Block) && !(On(FeedCoMgToD2) && Roles.MakesDeuterium(mb.Block))
+                ? LedgerKind.Refining
           : kind != FeedKind.None ? LedgerKind.Protected
           : mb.CatchAll ? LedgerKind.CatchAll : LedgerKind.Plain;
     }
@@ -1914,7 +1862,7 @@ namespace IngameScript
         public bool TryParse(string text, out string error)
         {
             error = null;
-            if (string.IsNullOrEmpty(text) || text.Trim().Length == 0) return true;
+            if (string.IsNullOrWhiteSpace(text)) return true;
             MyIniParseResult parse;
             if (ini.TryParse(text, out parse)) return true;
             error = parse.Error;

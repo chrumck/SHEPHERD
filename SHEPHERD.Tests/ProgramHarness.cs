@@ -39,6 +39,7 @@ namespace SHEPHERD.Tests
         public bool FailFetch;
         // What the script reads as its previous run's time.
         public double RunMs = 0.05;
+        public double GameSeconds => gameSeconds;
         // What the script reads as its instruction count so far in a run: past a quarter of the cap, so a start packs
         // no extra steps into a run unless a test lowers it.
         public int Instructions = 20000;
@@ -127,14 +128,52 @@ namespace SHEPHERD.Tests
         // A text panel; every text written to it is appended to the returned list.
         public List<string> AddPanel(string name, IMyCubeGrid grid = null)
         {
+            List<Color> backgrounds;
+            return AddPanel(name, out backgrounds, grid);
+        }
+
+        // As above, its background colours, every one written, appended to `backgrounds`.
+        readonly Dictionary<string, IMyTextPanel> panels = new Dictionary<string, IMyTextPanel>();
+        public Color FontColour(string panelName) => panels[panelName].FontColor;
+
+        public List<string> AddPanel(string name, out List<Color> backgrounds, IMyCubeGrid grid = null)
+        {
             var frames = new List<string>();
+            var colours = backgrounds = new List<Color>();
             var panel = new Mock<IMyTextPanel>();
             Place(panel, name, grid);
             panel.SetupProperty(p => p.ContentType, ContentType.NONE);
             panel.SetupProperty(p => p.Font, "Debug");
+            panel.SetupProperty(p => p.FontColor, Color.White);
+            panels[name] = panel.Object;
+            panel.SetupGet(p => p.BackgroundColor).Returns(() => colours.Count == 0 ? Color.Black : colours[colours.Count - 1]);
+            panel.SetupSet(p => p.BackgroundColor = It.IsAny<Color>()).Callback<Color>(colours.Add);
             panel.Setup(p => p.WriteText(It.IsAny<string>(), It.IsAny<bool>()))
                 .Callback<string, bool>((text, append) => frames.Add(text)).Returns(true);
             Add(panel.Object);
+            return frames;
+        }
+
+        // A block with `count` screens and no inventory, like a button panel; frames[i] collects screen i's texts.
+        public List<string>[] AddScreens(string name, int count)
+        {
+            var frames = new List<string>[count];
+            var block = new Mock<IMyTerminalBlock>();
+            Place(block, name, null);
+            var provider = block.As<IMyTextSurfaceProvider>();
+            provider.SetupGet(p => p.SurfaceCount).Returns(count);
+            for (var i = 0; i < count; i++)
+            {
+                var texts = frames[i] = new List<string>();
+                var surface = new Mock<IMyTextSurface>();
+                surface.SetupProperty(s => s.ContentType, ContentType.NONE);
+                surface.SetupProperty(s => s.Font, "Debug");
+                surface.Setup(s => s.WriteText(It.IsAny<string>(), It.IsAny<bool>()))
+                    .Callback<string, bool>((text, append) => texts.Add(text)).Returns(true);
+                var index = i;
+                provider.Setup(p => p.GetSurface(index)).Returns(surface.Object);
+            }
+            Add(block.Object);
             return frames;
         }
 
@@ -150,10 +189,12 @@ namespace SHEPHERD.Tests
             return colours;
         }
 
-        // A cargo container holding nothing, its fill reported as used / max volume.
-        public void AddCargo(string name, double used, double max)
+        // A cargo container holding nothing, its fill reported as used / max volume; `room` is its answer to whether
+        // an item fits.
+        public void AddCargo(string name, double used, double max, bool room = false)
         {
             var inventory = new Mock<IMyInventory>();
+            inventory.Setup(i => i.CanItemsBeAdded(It.IsAny<MyFixedPoint>(), It.IsAny<MyItemType>())).Returns(room);
             inventory.SetupGet(i => i.CurrentVolume).Returns((MyFixedPoint)used);
             inventory.SetupGet(i => i.MaxVolume).Returns((MyFixedPoint)max);
             var cargo = new Mock<IMyCargoContainer>();
@@ -185,13 +226,35 @@ namespace SHEPHERD.Tests
             Add(cargo.Object);
         }
 
+        // An untagged cargo container whose stacks each leave whole on their first transfer.
+        public List<MyInventoryItem> AddMovingStock(string name, params MyInventoryItem[] items)
+        {
+            var held = new List<MyInventoryItem>(items);
+            Func<bool> move = () => { EngineWrites++; return true; };
+            var inventory = new Mock<IMyInventory>();
+            inventory.SetupGet(i => i.MaxVolume).Returns((MyFixedPoint)10);
+            inventory.Setup(i => i.GetItems(It.IsAny<List<MyInventoryItem>>(), It.IsAny<Func<MyInventoryItem, bool>>()))
+                .Callback<List<MyInventoryItem>, Func<MyInventoryItem, bool>>((list, keep) => list.AddRange(held));
+            inventory.Setup(i => i.TransferItemTo(It.IsAny<IMyInventory>(), It.IsAny<MyInventoryItem>(), It.IsAny<MyFixedPoint?>()))
+                .Returns<IMyInventory, MyInventoryItem, MyFixedPoint?>((dst, item, amount) => held.RemoveAll(s => s.ItemId == item.ItemId) > 0 && move());
+            var cargo = new Mock<IMyCargoContainer>();
+            Place(cargo, name, null);
+            cargo.SetupGet(c => c.HasInventory).Returns(true);
+            cargo.SetupGet(c => c.InventoryCount).Returns(1);
+            cargo.Setup(c => c.GetInventory(It.IsAny<int>())).Returns(inventory.Object);
+            cargo.Setup(c => c.GetInventory()).Returns(inventory.Object);
+            Add(cargo.Object);
+            return held;
+        }
+
         // A gas tank: a bottle refill station, empty unless it holds gas and takes bottles.
-        public void AddTank(string name, bool gas = false)
+        public IMyGasTank AddTank(string name, bool gas = false)
         {
             var inventory = new Mock<IMyInventory>();
             inventory.Setup(i => i.CanItemsBeAdded(It.IsAny<MyFixedPoint>(), It.IsAny<MyItemType>())).Returns(gas);
             var tank = new Mock<IMyGasTank>();
             Place(tank, name, null);
+            tank.SetupProperty(t => t.AutoRefillBottles, true);
             tank.SetupGet(t => t.FilledRatio).Returns(gas ? 1.0 : 0.0);
             tank.SetupGet(t => t.HasInventory).Returns(true);
             tank.SetupGet(t => t.InventoryCount).Returns(1);
@@ -199,6 +262,7 @@ namespace SHEPHERD.Tests
             tank.Setup(t => t.GetInventory(It.IsAny<int>())).Returns(inventory.Object);
             tank.Setup(t => t.GetInventory()).Returns(inventory.Object);
             Add(tank.Object);
+            return tank.Object;
         }
 
         // A connected connector pair between two grids, both ends listed as the terminal system lists them.

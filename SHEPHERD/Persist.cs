@@ -39,13 +39,11 @@ namespace IngameScript
             keyScratch.Empty();
             doc.KeyNames(section, keyScratch);
             foreach (var key in keyScratch)
-                into.Push(new KeyValuePair<string, string>(key, Value(section, key)));
+                into.Push(new KeyValuePair<string, string>(key, StripInlineComment(doc.Get(section, key))));
             return into;
         }
 
         // MyIni keeps an inline comment (key=value ; note) as part of the value; no SHEPHERD value contains ';'.
-        string Value(string section, string key) => StripInlineComment(doc.Get(section, key));
-
         public static string StripInlineComment(string value)
         {
             if (value == null) return null;
@@ -81,17 +79,14 @@ namespace IngameScript
             doc.KeyNames(section, keyScratch);
             var added = false;
             foreach (var e in entries)
-                if (!HasKeyIgnoringCase(e.Key)) { doc.Set(section, e.Key, e.Value); added = true; }
+            {
+                // MyIni matches keys case-insensitively, so a Set for a key the user wrote in other casing would
+                // overwrite their line, not add one.
+                var has = false;
+                foreach (var k in keyScratch) has |= k.Is(e.Key);
+                if (!has) { doc.Set(section, e.Key, e.Value); added = true; }
+            }
             return added;
-        }
-
-        // MyIni matches keys case-insensitively, so a Set for a key the user wrote in other casing would overwrite
-        // their line, not add one.
-        bool HasKeyIgnoringCase(string key)
-        {
-            foreach (var k in keyScratch)
-                if (k.Is(key)) return true;
-            return false;
         }
 
         public string ToText() => doc.ToText();
@@ -110,7 +105,7 @@ namespace IngameScript
                 doc.KeyNames(section, keyScratch);
                 keyScratch.SortOrdinal();
                 foreach (var key in keyScratch)
-                    sb.Put(key).Put('=').Put(Value(section, key)).Put(';');
+                    sb.Put(key).Put('=').Put(StripInlineComment(doc.Get(section, key))).Put(';');
             }
             return sb.ToString();
         }

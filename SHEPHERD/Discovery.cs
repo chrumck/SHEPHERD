@@ -8,7 +8,6 @@ namespace IngameScript
     {
         public KnowledgeKind Kind;
         public string Key;
-        public string Reason;
     }
 
     public class DiscoveryCoordinator
@@ -23,24 +22,22 @@ namespace IngameScript
 
         public void Reconcile(List<string> blueprints, List<string> yields)
         {
-            if (active.Key != null && !Contains(active.Kind == KnowledgeKind.Blueprint ? blueprints : yields, active.Key))
+            if (active.Key != null && !(active.Kind == KnowledgeKind.Blueprint ? blueprints : yields).Contains(active.Key))
                 active = default(KnowledgeRequest);
-            if (parked.Key != null && !Contains(blueprints, parked.Key)) parked = default(KnowledgeRequest);
+            if (parked.Key != null && !blueprints.Contains(parked.Key)) parked = default(KnowledgeRequest);
             if (active.Key != null) return;
-            var key = parked.Key == null ? First(blueprints, null) : null;
-            if (key != null) active = new KnowledgeRequest { Kind = KnowledgeKind.Blueprint, Key = key, Reason = key };
-            else
-            {
-                key = First(yields, null);
-                if (key != null) active = new KnowledgeRequest { Kind = KnowledgeKind.Yield, Key = key, Reason = key };
-            }
+            var key = parked.Key == null ? First(blueprints) : null;
+            if (key != null) active = new KnowledgeRequest { Kind = KnowledgeKind.Blueprint, Key = key };
+            else if ((key = First(yields)) != null) active = new KnowledgeRequest { Kind = KnowledgeKind.Yield, Key = key };
         }
 
         public void ParkBlueprint()
         {
-            if (active.Kind != KnowledgeKind.Blueprint || active.Key == null) return;
-            parked = active;
-            active = default(KnowledgeRequest);
+            if (active.Kind == KnowledgeKind.Blueprint && active.Key != null)
+            {
+                parked = active;
+                active = default(KnowledgeRequest);
+            }
         }
 
         public void Resolve(KnowledgeKind kind, string key)
@@ -49,30 +46,16 @@ namespace IngameScript
             if (parked.Kind == kind && parked.Key == key) parked = default(KnowledgeRequest);
         }
 
-        public void Reset()
-        {
-            active = default(KnowledgeRequest);
-            parked = default(KnowledgeRequest);
-        }
+        public void Reset() => active = parked = default(KnowledgeRequest);
 
         public bool HasBlueprint(string key) =>
-            (active.Kind == KnowledgeKind.Blueprint && active.Key == key)
-            || (parked.Kind == KnowledgeKind.Blueprint && parked.Key == key);
+            active.Kind == KnowledgeKind.Blueprint && active.Key == key || parked.Kind == KnowledgeKind.Blueprint && parked.Key == key;
 
-        static bool Contains(List<string> keys, string key)
-        {
-            if (keys == null) return false;
-            foreach (var candidate in keys)
-                if (candidate == key) return true;
-            return false;
-        }
-
-        static string First(List<string> keys, string except)
+        static string First(List<string> keys)
         {
             string first = null;
-            if (keys == null) return null;
             foreach (var key in keys)
-                if (key != except && (first == null || string.CompareOrdinal(key, first) < 0)) first = key;
+                if (first == null || string.CompareOrdinal(key, first) < 0) first = key;
             return first;
         }
     }
@@ -95,27 +78,36 @@ namespace IngameScript
         public long AssemblerId;
         public long ReservedAssemblerId => AssemblerId != 0 ? AssemblerId : manualAssembler;
         public string Blueprint;
-        public bool NeedsObservation => Phase == BlueprintPhase.Observing || Phase == BlueprintPhase.Manual;
+        public bool NeedsObservation => Phase >= BlueprintPhase.Observing;
         // A batch, not one unit a fast assembler (or its Coops) would finish before the next observation looks. The
         // watched blueprint is named so the player can tell their batch from something else left unknown on the Main.
-        public string Status => Phase == BlueprintPhase.Manual ? "learn " + Item + (mainName == null ? ": no Main assembler"
-                : manualAssembler != 0 ? ": watching " + manualBlueprint + " on " + mainName : ": batch some on " + mainName)
-            : Phase == BlueprintPhase.Queued || Phase == BlueprintPhase.Observing ? "learn " + Item + ": probing"
-            : Phase == BlueprintPhase.Protecting ? "learn " + Item + ": preparing" : null;
+        public string Status => Phase == BlueprintPhase.Idle ? null : "learn " + Item + (Phase != BlueprintPhase.Manual
+                ? Phase == BlueprintPhase.Protecting ? ": preparing" : ": probing"
+                : mainName == null ? ": no Main assembler"
+                : manualAssembler != 0 ? ": watching " + manualBlueprint + " on " + mainName : ": batch some on " + mainName);
 
         public void Plan(string item, List<AssemblerSnapshot> assemblers, List<CraftAction> actions)
         {
-            if (Item != item || Phase == BlueprintPhase.Idle) Begin(item);
+            if (Item != item || Phase == BlueprintPhase.Idle)
+            {
+                Reset();
+                Item = item;
+                Phase = BlueprintPhase.Protecting;
+            }
             if (Phase != BlueprintPhase.Protecting) return;
             if (AssemblerId == 0)
             {
+                var subtype = item.Cut(item.IndexOf('/') + 1);
+                var stripped = subtype.Ends("Item") ? subtype.Cut(0, subtype.Length - 4) : null;
+                var magazine = subtype + "Magazine";
                 foreach (var snapshot in assemblers)
                 {
                     var assembler = snapshot.State;
                     if (IsHomeMain(assembler)) mainName = assembler.Name;
                     if (!snapshot.QueueEmpty || !IsHomeMain(assembler) || !assembler.IsWorking || assembler.IsDisassembling
                         || HasAction(actions, assembler.Id)) continue;
-                    var candidate = Candidate(item, assembler);
+                    var candidate = stripped != null && assembler.CanUse(stripped) ? stripped
+                        : assembler.CanUse(magazine) ? magazine : null;
                     if (candidate == null) continue;
                     AssemblerId = assembler.Id;
                     Blueprint = candidate;
@@ -125,7 +117,9 @@ namespace IngameScript
                 return;
             }
 
-            var selected = Find(assemblers, AssemblerId);
+            var selected = default(AssemblerSnapshot);
+            foreach (var snapshot in assemblers)
+                if (snapshot.State.Id == AssemblerId) { selected = snapshot; break; }
             if (selected.State == null || !selected.QueueEmpty || !IsHomeMain(selected.State) || !selected.State.IsWorking
                 || selected.State.IsDisassembling || HasAction(actions, AssemblerId))
             {
@@ -155,8 +149,7 @@ namespace IngameScript
                 if (other != null) return BlueprintObservation.Manual;
                 if (found) return BlueprintObservation.Learned;
                 assembler.QueueInto(queue);
-                if (Queued(queue, Blueprint) <= 0) return BlueprintObservation.Manual;
-                return BlueprintObservation.None;
+                return Queued(queue, Blueprint) <= 0 ? BlueprintObservation.Manual : BlueprintObservation.None;
             }
             if (Phase != BlueprintPhase.Manual) return BlueprintObservation.None;
             if (manualAssembler != 0)
@@ -169,7 +162,7 @@ namespace IngameScript
                 if (found && other == null) { Blueprint = manualBlueprint; return BlueprintObservation.Learned; }
                 // It made one other item: the entry was something else left unknown. Remembering it for the session
                 // stops it being watched again on every look.
-                if (!found && other != "" && other != null) facts.Remember(other, manualBlueprint);
+                if (!found && other?.Length > 0) facts.Remember(other, manualBlueprint);
                 assembler.QueueInto(queue);
                 if (other != null || Queued(queue, manualBlueprint) <= 0) ClearManualWatch();
                 return BlueprintObservation.None;
@@ -211,16 +204,8 @@ namespace IngameScript
             Item = Blueprint = mainName = null;
             AssemblerId = 0;
             Phase = BlueprintPhase.Idle;
-            baseline.Empty();
             output.Empty();
             ClearManualWatch();
-        }
-
-        void Begin(string item)
-        {
-            Reset();
-            Item = item;
-            Phase = BlueprintPhase.Protecting;
         }
 
         // Whether the item rose since the last reading; other is the one unexpected item that rose too, "" when several
@@ -254,19 +239,6 @@ namespace IngameScript
             expected.Empty();
         }
 
-        static string Candidate(string item, IAssemblerState assembler)
-        {
-            var slash = item.IndexOf('/');
-            var subtype = slash >= 0 ? item.Cut(slash + 1) : item;
-            if (subtype.Ends("Item"))
-            {
-                var stripped = subtype.Cut(0, subtype.Length - 4);
-                if (assembler.CanUse(stripped)) return stripped;
-            }
-            var magazine = subtype + "Magazine";
-            return assembler.CanUse(magazine) ? magazine : null;
-        }
-
         static bool HasAction(List<CraftAction> actions, long id)
         {
             foreach (var action in actions)
@@ -280,13 +252,6 @@ namespace IngameScript
             foreach (var entry in entries)
                 if (entry.Blueprint == blueprint) amount += entry.Amount;
             return amount;
-        }
-
-        static AssemblerSnapshot Find(List<AssemblerSnapshot> assemblers, long id)
-        {
-            foreach (var assembler in assemblers)
-                if (assembler.State.Id == id) return assembler;
-            return default(AssemblerSnapshot);
         }
 
         static IAssemblerState Find(List<IAssemblerState> assemblers, long id)
@@ -319,12 +284,12 @@ namespace IngameScript
         public long RefineryId;
         public bool Active => Phase != YieldPhase.Idle;
         public bool Drains => Phase == YieldPhase.Draining;
-        public bool Holds => Phase == YieldPhase.Ready || Phase == YieldPhase.Feeding || Phase == YieldPhase.Measuring;
-        public string Status => !Active ? null : Phase == YieldPhase.Draining ? "learn " + Ore + ": draining"
-            : Phase == YieldPhase.Ready ? "learn " + Ore + ": preparing"
-            : stopped ? "learn " + Ore + ": refinery stopped"
-            : Phase == YieldPhase.Feeding ? "learn " + Ore + ": feeding"
-            : "learn " + Ore + ": measuring";
+        public bool Holds => Phase >= YieldPhase.Ready;
+        public string Status => !Active ? null : "learn " + Ore + (Phase == YieldPhase.Draining ? ": draining"
+            : Phase == YieldPhase.Ready ? ": preparing"
+            : stopped ? ": refinery stopped"
+            : Phase == YieldPhase.Feeding ? ": feeding"
+            : ": measuring");
 
         public bool Begin(string ore, string ingot, List<IRefineryFeed> feeds)
         {
@@ -343,8 +308,7 @@ namespace IngameScript
 
         public void Bind(IRefineryFeed feed)
         {
-            if (!Active || feed.Id != RefineryId) return;
-            feed.Constrain(request ?? blocker);
+            if (Active && feed.Id == RefineryId) feed.Constrain(request ?? blocker);
         }
 
         public List<OreYield> Advance(bool working, double inputItems, double oreInput,
@@ -363,26 +327,10 @@ namespace IngameScript
             }
             if (Phase == YieldPhase.Feeding && request.Delivered >= sampleAmount) Phase = YieldPhase.Measuring;
             var consumed = request.Delivered - oreInput;
-            Watch(working, consumed, outputs, nowSeconds);
-            if (Phase != YieldPhase.Measuring) return null;
-            if (consumed < floor || outputs.Count == 0) return null;
-            var learned = new List<OreYield>();
-            keyScratch.Empty();
-            foreach (var key in outputs.Keys) keyScratch.Push(key);
-            keyScratch.SortOrdinal();
-            foreach (var key in keyScratch)
-                if (outputs[key] > 0.0) learned.Push(new OreYield { Output = key, Ratio = outputs[key] / consumed });
-            return learned.Count > 0 ? learned : null;
-        }
-
-        public double Delivered => request == null ? 0.0 : request.Delivered;
-
-        // Tampering poisons the sample (abandoned unrecorded): consumed falling (ore inserted), rising while the
-        // refinery was off at both ends (theft), or rising far faster than the fastest pace seen (a refinery's pace
-        // is near-constant, a grab is a step); or output falling (it is harvest-protected). The first two pace
-        // readings set the baseline, so a startup ramp can't read as a grab, and a grab then slips past the rate guard.
-        void Watch(bool working, double consumed, Dictionary<string, double> outputs, double nowSeconds)
-        {
+            // Tampering poisons the sample (abandoned unrecorded): consumed falling (ore inserted), rising while the
+            // refinery was off at both ends (theft), or rising far faster than the fastest pace seen (a refinery's pace
+            // is near-constant, a grab is a step); or output falling (it is harvest-protected). The first two pace
+            // readings set the baseline, so a startup ramp can't read as a grab, and a grab then slips past the rate guard.
             var outputTotal = 0.0;
             foreach (var amount in outputs.Values) outputTotal += amount;
             if (lastSeconds > 0.0)
@@ -397,26 +345,34 @@ namespace IngameScript
                     if (rateSamples++ > 1 && rate > maxRate * 3.0) disturbed = true;
                     if (rate > maxRate) maxRate = rate;
                 }
-                if (disturbed) { Phase = YieldPhase.Idle; return; }
+                if (disturbed) { Phase = YieldPhase.Idle; return null; }
             }
             stopped = !working;
             lastConsumed = consumed;
             lastOutputTotal = outputTotal;
             lastSeconds = nowSeconds;
+            if (Phase != YieldPhase.Measuring || consumed < floor || outputs.Count == 0) return null;
+            var learned = new List<OreYield>();
+            keyScratch.Empty();
+            keyScratch.AddRange(outputs.Keys);
+            keyScratch.SortOrdinal();
+            foreach (var key in keyScratch)
+                if (outputs[key] > 0.0) learned.Push(new OreYield { Output = key, Ratio = outputs[key] / consumed });
+            return learned.Count > 0 ? learned : null;
         }
+
+        public double Delivered => request?.Delivered ?? 0.0;
 
         public void Reset()
         {
             Phase = YieldPhase.Idle;
-            Ore = null;
-            Ingot = null;
+            Ore = Ingot = null;
             RefineryId = 0;
             request = null;
             // Status reads it before the next sample's first observation refreshes it — stale true would flash
             // "refinery stopped" on the Ready→Feeding transition tick.
             stopped = false;
-            lastSeconds = 0.0;
-            maxRate = 0.0;
+            lastSeconds = maxRate = 0.0;
             rateSamples = 0;
         }
     }

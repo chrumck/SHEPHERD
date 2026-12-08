@@ -8,32 +8,22 @@ namespace SHEPHERD.Tests
 {
     public class RoutingTests
     {
-        sealed class FakeAcceptor : ICategoryAcceptor
+        sealed class FakeAcceptor : CategoryAcceptor
         {
-            readonly string name;
-            readonly List<string> cats = new List<string>();
-            readonly bool catchAll;
-
             public FakeAcceptor(string name, bool catchAll, params string[] categories)
             {
-                this.name = name;
-                this.catchAll = catchAll;
+                Label = name;
+                IsCatchAll = catchAll;
+                var cats = new List<string>();
                 if (categories != null) cats.AddRange(categories);
+                AcceptedCategories = cats;
             }
 
-            public IEnumerable<string> AcceptedCategories => cats;
-            public bool IsCatchAll => catchAll;
-            public int Priority { get; set; }
-            public bool IsDemand { get; set; }
-            public string Name => name;
-            public IMyInventory Inventory => null;
-            public bool Accepts(MyItemType type) => true;
-            public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-            public void CompleteTransfer(double amount, bool moved) { }
-            public override string ToString() => name;
+            public override bool Accepts(MyItemType type) => true;
+            public override string ToString() => Label;
         }
 
-        static RoutingIndex Index(params ICategoryAcceptor[] acceptors) => new RoutingIndex(acceptors);
+        static RoutingIndex Index(params CategoryAcceptor[] acceptors) => new RoutingIndex(acceptors);
 
         [Fact]
         public void SingleAcceptor()
@@ -134,28 +124,21 @@ namespace SHEPHERD.Tests
         public void NullAcceptorsInInputAreSkipped()
         {
             var a = new FakeAcceptor("A", false, Categories.Ores);
-            var idx = new RoutingIndex(new ICategoryAcceptor[] { null, a, null });
+            var idx = new RoutingIndex(new CategoryAcceptor[] { null, a, null });
             Assert.Equal(new[] { a }, idx.Route(Categories.Ores));
         }
 
         [Fact]
         public void CatchAllWithNullCategoriesCollectionIsSafe()
         {
-            var idx = new RoutingIndex(new ICategoryAcceptor[] { new NullCatsCatchAll() });
+            var idx = new RoutingIndex(new CategoryAcceptor[] { new NullCatsCatchAll() });
             Assert.Single(idx.Route(Categories.Ores));
         }
 
-        sealed class NullCatsCatchAll : ICategoryAcceptor
+        sealed class NullCatsCatchAll : CategoryAcceptor
         {
-            public IEnumerable<string> AcceptedCategories => null;
-            public bool IsCatchAll => true;
-            public int Priority => 0;
-            public bool IsDemand => false;
-            public string Name => "nullcats";
-            public IMyInventory Inventory => null;
-            public bool Accepts(MyItemType type) => true;
-            public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-            public void CompleteTransfer(double amount, bool moved) { }
+            public NullCatsCatchAll() { IsCatchAll = true; Label = "nullcats"; }
+            public override bool Accepts(MyItemType type) => true;
         }
 
         [Fact]

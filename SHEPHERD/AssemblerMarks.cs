@@ -27,14 +27,12 @@ namespace IngameScript
     // reported and holds the construct. The disassembling Coop's switch is the craft planner's: off while it drains.
     public class MarkCheck
     {
-        const int ListedNames = 3;
         readonly List<int> mains = new List<int>();
         readonly List<int> coops = new List<int>();
         readonly List<int> mismatches = new List<int>();
-        readonly List<string> problems = new List<string>();
         readonly StringBuilder sb = new StringBuilder();
 
-        public List<string> Problems => problems;
+        public readonly List<string> Problems = new List<string>();
         // Tagged assemblers on valid constructs that are on and intact: the ones SHEPHERD queues on or that help them.
         public int Controlled;
 
@@ -50,7 +48,7 @@ namespace IngameScript
             mains.Empty();
             coops.Empty();
             mismatches.Empty();
-            problems.Empty();
+            Problems.Empty();
             foreach (var a in assemblers)
             {
                 var c = a.Construct;
@@ -61,13 +59,13 @@ namespace IngameScript
                 if (c > 0 && Mismatched(a))
                 {
                     mismatches[c]++;
-                    problems.Push(a.Name + ": cooperative switch doesn't match " + (main ? "Main" : "Coop"));
+                    Problems.Push(a.Name + ": cooperative switch doesn't match " + (main ? "Main" : "Coop"));
                 }
             }
             for (var c = 0; c < mains.Count; c++)
             {
-                if (mains[c] > 1) problems.Push(Names(assemblers, c, AssemblerMark.Main, "assemblers: several Main - "));
-                else if (mains[c] == 0 && coops[c] > 0) problems.Push(Names(assemblers, c, AssemblerMark.Coop, "assemblers: no Main among Coop "));
+                if (mains[c] > 1) Problems.Push(Names(assemblers, c, AssemblerMark.Main, "assemblers: several Main - "));
+                else if (mains[c] == 0 && coops[c] > 0) Problems.Push(Names(assemblers, c, AssemblerMark.Coop, "assemblers: no Main among Coop "));
             }
             Controlled = 0;
             foreach (var a in assemblers)
@@ -88,7 +86,7 @@ namespace IngameScript
             foreach (var a in assemblers)
             {
                 if (a.Construct != construct || a.Mark != mark || mark == AssemblerMark.Coop && !a.CanCooperate) continue;
-                if (n == ListedNames) { sb.Put('…'); break; }
+                if (n == 3) { sb.Put('…'); break; }
                 sb.Put(n++ > 0 ? ", " : "").Put(a.Name);
             }
             return sb.ToString();

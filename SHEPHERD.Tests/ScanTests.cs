@@ -40,6 +40,7 @@ namespace SHEPHERD.Tests
             mock.SetupGet(b => b.HasInventory).Returns(hasInventory);
             mock.Setup(b => b.GetInventory(It.IsAny<int>())).Returns(inventory);
             mock.SetupGet(b => b.CubeGrid).Returns(grid);
+            if (!hasInventory) mock.As<IMyTextSurface>();   // a display
             return mock.Object;
         }
 
@@ -342,6 +343,63 @@ namespace SHEPHERD.Tests
             Assert.False(scan.Managed[1].CatchAll);
             Assert.False(scan.Managed[2].CatchAll);
             Assert.True(Assert.Single(scan.StockLcds).IsCatchAll);
+        }
+
+        // A block with `count` screens and no inventory; as in the game, a screen it lacks reads null.
+        static IMyTerminalBlock Screens(string name, int count, out IMyTextSurface[] screens)
+        {
+            var mock = new Mock<IMyTerminalBlock>();
+            mock.SetupGet(b => b.CustomName).Returns(name);
+            mock.SetupGet(b => b.CubeGrid).Returns(GridOn(true));
+            var provider = mock.As<IMyTextSurfaceProvider>();
+            screens = new IMyTextSurface[count];
+            for (var i = 0; i < count; i++)
+            {
+                var screen = screens[i] = new Mock<IMyTextSurface>().Object;
+                var index = i;
+                provider.Setup(p => p.GetSurface(index)).Returns(screen);
+            }
+            return mock.Object;
+        }
+
+        [Fact]
+        public void EachSurfaceTakesTheScreenItsTagNames()
+        {
+            IMyTextSurface[] cockpit, pb;
+            var scan = Classify(Screens("Cockpit [SHEPHERD.0] [SHEPHERD-LOG.1] [SHEPHERD-DEBUG.2]", 3, out cockpit),
+                                Screens("PB [SHEPHERD-RESERVE:Ammo.1]", 2, out pb));
+            Assert.Same(cockpit[0], scan.StatusLcd);
+            Assert.Same(cockpit[1], scan.LogLcd);
+            Assert.Same(cockpit[2], scan.DebugLcd);
+            Assert.Same(pb[1], Assert.Single(scan.ReserveLcds).Surface);
+            Assert.Empty(scan.Notes);
+        }
+
+        [Fact]
+        public void AScreenTheBlockLacksIsReportedAndTheNextPanelTakesTheSurface()
+        {
+            IMyTextSurface[] small, big, levels;
+            var scan = Classify(Screens("Small [SHEPHERD-LOG.2]", 2, out small), Screens("Big [SHEPHERD-LOG.2]", 3, out big),
+                                Screens("Levels [SHEPHERD-RESERVE.1]", 1, out levels));
+            Assert.Same(big[2], scan.LogLcd);
+            Assert.Null(Assert.Single(scan.ReserveLcds).Surface);   // stays listed, draws nothing
+            Assert.Equal(new[] { "Small [SHEPHERD-LOG.2]: no screen 2", "Levels [SHEPHERD-RESERVE.1]: no screen 1" }, scan.Notes);
+        }
+
+        [Fact]
+        public void LightTagsCollectLightsAndScreensAtHomeOnly()
+        {
+            IMyTextSurface[] console;
+            var lamp = new Mock<IMyLightingBlock>();
+            lamp.SetupGet(b => b.CustomName).Returns("Lamp [SHEPHERD-LIGHT]");
+            lamp.SetupGet(b => b.CubeGrid).Returns(GridOn(true));
+            var panel = Block("Status [SHEPHERD] [SHEPHERD-LIGHT]", false);
+            var scan = Classify(lamp.Object, panel, Screens("Console [SHEPHERD-LIGHT.1]", 2, out console),
+                                Block("Cargo [SHEPHERD-LIGHT]", true), Block("Ship [SHEPHERD-LIGHT]", false, null, GridOn(false)));
+            Assert.Same(lamp.Object, Assert.Single(scan.Lights));
+            Assert.Same(panel, scan.StatusLcd);
+            Assert.Equal(new[] { (IMyTextSurface)panel, console[1] }, scan.LightScreens);
+            Assert.Single(scan.Managed);   // the cargo is still storage
         }
 
         [Fact]

@@ -17,17 +17,25 @@ namespace IngameScript
         bool ShouldDrain(int index);
         // Stacks may leave only for a demand target.
         bool DemandOnly { get; }
-        bool IsSameAs(ICategoryAcceptor acceptor);
+        bool IsSameAs(CategoryAcceptor acceptor);
         // CanItemsBeAdded (constraint + volume), so the sort never picks a container that reports free volume yet
         // rejects the item.
-        bool CanPlaceAt(int index, ICategoryAcceptor target);
-        void Prepare(int index, ICategoryAcceptor target); // on the cheap find tick
+        bool CanPlaceAt(int index, CategoryAcceptor target);
+        void Prepare(int index, CategoryAcceptor target); // on the cheap find tick
         CommitResult Commit(bool dry);                      // the one heavy (conveyor) call, fired alone; dry skips it
     }
 
     // Only Refused is a conveyor/sorter fault worth a warning: a stack taken between find and commit (ItemGone) or a
     // target that filled meanwhile (TargetFull) is an ordinary race on a busy grid.
     public enum CommitResult { Moved, ItemGone, TargetFull, Refused }
+
+    // For a job stepped across runs.
+    public class CapYield
+    {
+        // Set by Program: the run has passed half the instruction cap. A unit's cost grows with the grid and the cap
+        // stops the script outright, so a step yields then too.
+        public Func<bool> Full = () => false;
+    }
 
     // A target that reported room yet whose transfer moved nothing: unreachable or sorter-filtered, which the sandbox
     // can't tell apart.
@@ -43,47 +51,41 @@ namespace IngameScript
     // conveyor call alone), so the heavy call owns its tick and the scheduler can space heavy ticks apart. Stacks are
     // walked high-index-first, so our own transfers never shift an unprocessed lower index. A source or target removed
     // mid-cycle (undock, grind) needs no special case: the engine still answers for it and its commit simply fails.
-    public partial class SortJob : IStepJob
+    public partial class SortJob : CapYield, IStepJob
     {
-        const int Unset = -1;
-
         readonly List<ISortSource> sources;
         readonly RoutingIndex routing;
-        readonly int examineBudget;
-        readonly int start;
+        int examineBudget, start;
         // Caller-owned and append-only, so diagnostics accumulate across a lap's passes: a stopped pass saw only part
         // of the grid and can't say a state has cleared.
-        readonly List<string> noRoute;
+        public readonly List<string> NoRouteCategories;
         public readonly List<UnreachableRoute> UnreachableRoutes;
         int sourceCursor;           // sources finished this pass
         bool stopped;
-        int resumeIndex = Unset;
+        int resumeIndex = -1;       // -1 = a fresh source
         bool commitPending;
         int revisits;               // consecutive moving commits on the current stack
         int revisitCap;
-        int skipTargets;            // ChooseTarget starts here, past any target whose commit failed
+        int skipTargets;            // the target search starts here, past any target whose commit failed
         int chosenRank;
         string chosenTarget;
         string chosenCategory;
-        List<ICategoryAcceptor> warmed; // dry: the targets already sent a move
+        List<CategoryAcceptor> warmed; // dry: the targets already sent a move
 
         // A dry pass moves nothing: every routed stack sends each target not yet reached a move whose engine call is
         // skipped, whether it needs to move or not, so each target's code has run once.
         public bool Dry;
-        // Set by Program: the run has passed half the instruction cap. A unit's cost grows with the grid and the cap
-        // stops the script outright, so a step yields then too.
-        public Func<bool> Full = () => false;
 
-        public SortJob(List<ISortSource> sources, RoutingIndex routing, int examineBudgetPerStep, int startSource,
+        public SortJob(List<ISortSource> sourceList, RoutingIndex routingIndex, int examineBudgetPerStep, int startSource,
                        List<string> noRouteSink, List<UnreachableRoute> unreachableSink)
         {
-            this.sources = sources;
-            this.routing = routing;
+            sources = sourceList;
+            routing = routingIndex;
             // 0 or less = no cap.
             examineBudget = examineBudgetPerStep > 0 ? examineBudgetPerStep : int.MaxValue;
             // The carried-over start can outlive a grid that shrank since it was taken.
-            start = sources != null && startSource > 0 && startSource < sources.Count ? startSource : 0;
-            noRoute = noRouteSink;
+            start = sourceList != null && startSource > 0 && startSource < sourceList.Count ? startSource : 0;
+            NoRouteCategories = noRouteSink;
             UnreachableRoutes = unreachableSink;
         }
 
@@ -98,8 +100,6 @@ namespace IngameScript
         public int NextStart => sources == null || sourceCursor >= sources.Count ? start : Current;
 
         int Current => (start + sourceCursor) % sources.Count;
-
-        public List<string> NoRouteCategories => noRoute;
 
         public StepResult Step()
         {
@@ -117,12 +117,14 @@ namespace IngameScript
                     // Re-examine the stack this cycle: its target is fuller now, so the next find spills the remainder
                     // to the next container. Capped by the accepting-container count, so a commit that drained
                     // nothing degrades to advance, never a livelock.
-                    if (++revisits < revisitCap) return StepResult.Moved;
-                    Advance();
-                    // Past index 0 the source must be finished HERE: a bare cursor of -1 reads as the fresh-source
-                    // sentinel, so the next find would restart this source — forever on one refilled from outside
-                    // (a running disassembler, drill or collector), and the cycle would never end.
-                    if (resumeIndex < 0) NextSource();
+                    if (++revisits >= revisitCap)
+                    {
+                        Advance();
+                        // Past index 0 the source must be finished HERE: a bare cursor of -1 reads as the fresh-source
+                        // sentinel, so the next find would restart this source — forever on one refilled from outside
+                        // (a running disassembler, drill or collector), and the cycle would never end.
+                        if (resumeIndex < 0) NextSource();
+                    }
                     return StepResult.Moved;
                 }
                 // A stack taken meanwhile is nobody's fault: re-examine whatever sits at the cursor now. Otherwise
@@ -131,9 +133,8 @@ namespace IngameScript
                 // grid costs one attempt per candidate per cycle. Stalled, not Moved, so the scheduler counts no
                 // progress.
                 revisits = 0;
-                if (committed == CommitResult.ItemGone) { skipTargets = 0; return StepResult.Stalled; }
-                if (committed == CommitResult.Refused) RecordUnreachable(chosenTarget, chosenCategory);
-                skipTargets = chosenRank + 1;
+                if (committed == CommitResult.Refused) RecordUnreachable();
+                skipTargets = committed == CommitResult.ItemGone ? 0 : chosenRank + 1;
                 return StepResult.Stalled;
             }
 
@@ -164,10 +165,14 @@ namespace IngameScript
 
                     var cat = src.CategoryAt(i);
                     var targets = routing.Route(cat, Category.ForKey(src.KeyAt(i)));
-                    if (!routing.HasHome(cat)) RecordNoRoute(cat);
+                    if (!routing.HasHome(cat) && !NoRouteCategories.Contains(cat)) NoRouteCategories.Push(cat);
                     if (targets.Count == 0) { Advance(); continue; }
 
-                    var rank = ChooseTarget(src, i, targets, skipTargets);
+                    // CanPlaceAt is cheap and network-free, so probing several candidates costs nothing beside the
+                    // transfer. It gates on room for one unit, so a near-full high-priority container is topped off
+                    // and the rest spills on.
+                    var rank = skipTargets;
+                    while (rank < targets.Count && !src.CanPlaceAt(i, targets[rank])) rank++;
                     // A dry stack walks its whole route three times, and a quoted item's route holds every reserve
                     // container of its pool, so the route's length draws the budget.
                     if (Dry)
@@ -179,7 +184,7 @@ namespace IngameScript
                         Advance();
                         continue;
                     }
-                    if (rank < 0) { Advance(); continue; }
+                    if (rank >= targets.Count) { Advance(); continue; }
                     var target = targets[rank];
                     // The demand tier ranks first, so a non-demand pick means no demand target has room.
                     if (src.DemandOnly && !target.IsDemand) { Advance(); continue; }
@@ -207,9 +212,9 @@ namespace IngameScript
             return StepResult.Done;
         }
 
-        void SendDry(ISortSource src, int index, List<ICategoryAcceptor> targets)
+        void SendDry(ISortSource src, int index, List<CategoryAcceptor> targets)
         {
-            if (warmed == null) warmed = new List<ICategoryAcceptor>();
+            warmed = warmed ?? new List<CategoryAcceptor>();
             foreach (var t in targets)
             {
                 if (warmed.Contains(t)) continue;
@@ -219,36 +224,21 @@ namespace IngameScript
             }
         }
 
-        void NextSource() { sourceCursor++; resumeIndex = Unset; revisits = 0; skipTargets = 0; }
+        void NextSource() { sourceCursor++; resumeIndex = -1; revisits = 0; skipTargets = 0; }
 
         // Walking high-index-first, dropping the current stack never shifts a lower, unseen one.
         void Advance() { resumeIndex--; revisits = 0; skipTargets = 0; }
 
-        // CanPlaceAt is cheap and network-free, so probing several candidates costs nothing beside the transfer. It
-        // gates on room for one unit, so a near-full high-priority container is topped off and the rest spills on.
-        static int ChooseTarget(ISortSource src, int index, List<ICategoryAcceptor> targets, int from)
-        {
-            for (var t = from; t < targets.Count; t++)
-                if (src.CanPlaceAt(index, targets[t])) return t;
-            return -1;
-        }
-
-        void RecordUnreachable(string target, string category)
+        void RecordUnreachable()
         {
             foreach (var u in UnreachableRoutes)
-                if (u.Target == target && u.Category == category) return;
-            UnreachableRoutes.Push(new UnreachableRoute { Target = target, Category = category });
-        }
-
-        void RecordNoRoute(string category)
-        {
-            foreach (var c in noRoute) if (c == category) return;
-            noRoute.Push(category);
+                if (u.Target == chosenTarget && u.Category == chosenCategory) return;
+            UnreachableRoutes.Push(new UnreachableRoute { Target = chosenTarget, Category = chosenCategory });
         }
 
         // Only a non-demand destination counts: an over-quota reserve's own intake routes the item yet refuses it, so
         // counting it as placed would trap the very excess a KeepQuota drain is shedding.
-        static ICategoryAcceptor PlacedIn(ISortSource src, List<ICategoryAcceptor> targets)
+        static CategoryAcceptor PlacedIn(ISortSource src, List<CategoryAcceptor> targets)
         {
             foreach (var t in targets)
                 if (!t.IsDemand && src.IsSameAs(t)) return t;

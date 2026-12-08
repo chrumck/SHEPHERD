@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using VRage;
 using VRage.Game.ModAPI.Ingame;
@@ -5,33 +6,31 @@ using VRage.Game.ModAPI.Ingame;
 namespace IngameScript
 {
     // All instances share one item buffer, so only one source may be walked at a time: a Refresh silently overwrites
-    // the previous walker's snapshot. Program's own reads borrow it only on ticks where no job walks a source.
-    public class InventorySource : ISortSource, ICategoryAcceptor
+    // the previous walker's snapshot. Program's own reads borrow it only on ticks where no job walks a source. As an
+    // acceptor it is the bottle sweep's return target: never in the routing index, so room for one unit is its only
+    // gate.
+    public class InventorySource : CategoryAcceptor, ISortSource
     {
-        static readonly string[] noCategories = new string[0];
-        IMyInventory inv;
         readonly List<MyInventoryItem> buffer;
         readonly CategoryOverrides overrides;    // stable for the PB's lifetime, so not rebound
         DrainMode mode;
         ReservePool pool;
         MyInventoryItem pendingItem;
         IMyInventory pendingTarget;
-        ICategoryAcceptor pendingAcceptor;
+        CategoryAcceptor pendingAcceptor;
         MyFixedPoint? pendingAmount;             // null = whole stack
         bool pendingToFront;
 
         public InventorySource(IMyInventory inventory, List<MyInventoryItem> sharedBuffer, DrainMode drainMode, ReservePool reservePool, CategoryOverrides categoryOverrides)
         {
-            inv = inventory;
             buffer = sharedBuffer;
-            mode = drainMode;
-            pool = reservePool;
             overrides = categoryOverrides;
+            Rebind(inventory, drainMode, reservePool);
         }
 
         public void Rebind(IMyInventory inventory, DrainMode drainMode, ReservePool reservePool)
         {
-            inv = inventory;
+            Inventory = inventory;
             mode = drainMode;
             pool = reservePool;
         }
@@ -39,7 +38,7 @@ namespace IngameScript
         public void Refresh()
         {
             buffer.Empty();
-            inv.GetItems(buffer);
+            Inventory.GetItems(buffer);
         }
 
         public int Count => buffer.Count;
@@ -63,31 +62,30 @@ namespace IngameScript
                 if (pool == null) return true;
                 var key = ItemKey.Of(type);
                 Quota q;
-                if (!pool.TryGetQuota(key, out q)) return true;
-                return pool.Excess(key) > 0.0;
+                return !pool.Quotas.Get(key, out q) || pool.Excess(key) > 0.0;
             }
-            var freeVol = (double)(float)inv.MaxVolume - (double)(float)inv.CurrentVolume;
-            return Roles.IsForeign(freeVol, type.GetItemInfo().Volume, inv.CanItemsBeAdded(1, type));
+            var freeVol = (double)(float)Inventory.MaxVolume - (double)(float)Inventory.CurrentVolume;
+            return Roles.IsForeign(freeVol, type.GetItemInfo().Volume, Inventory.CanItemsBeAdded(1, type));
         }
 
         public bool DemandOnly => mode == DrainMode.ToDemand;
 
-        public bool IsSameAs(ICategoryAcceptor acceptor) => acceptor.Inventory == inv;
+        public bool IsSameAs(CategoryAcceptor acceptor) => acceptor.Inventory == Inventory;
 
         // Room for one unit, not the whole stack, so a near-full higher-priority target still qualifies: Commit tops it
         // off and the rest spills on. A Min quota's stock stays on reserve duty, so its surplus may go only to another
         // pool's intake. A refill tank only borrows a bottle.
-        public bool CanPlaceAt(int index, ICategoryAcceptor target)
+        public bool CanPlaceAt(int index, CategoryAcceptor target)
         {
             Quota q;
-            if (!(target is ReserveIntake || target is RefillStation) && pool != null && pool.TryGetQuota(KeyAt(index), out q) && q.Mode == QuotaMode.Min) return false;
-            return target.Accepts(buffer[index].Type);
+            return (target is ReserveIntake || target is RefillStation || pool == null || !pool.Quotas.Get(KeyAt(index), out q) || q.Mode != QuotaMode.Min)
+                && target.Accepts(buffer[index].Type);
         }
 
         // Captures the item by value so Commit can move it by id. A refill tank's lift skips the source cap and pool
         // count: the sweep returns the bottles here before any other job runs, and capped to the excess, a reserve's
         // bottles at or under target would never be refilled.
-        public void Prepare(int index, ICategoryAcceptor target)
+        public void Prepare(int index, CategoryAcceptor target)
         {
             pendingItem = buffer[index];
             pendingTarget = target.Inventory;
@@ -107,13 +105,9 @@ namespace IngameScript
             if (mode != DrainMode.KeepQuota || pool == null) return targetAmount;
             var key = ItemKey.Of(item.Type);
             Quota q;
-            if (!pool.TryGetQuota(key, out q)) return targetAmount;
+            if (!pool.Quotas.Get(key, out q)) return targetAmount;
             var units = Roles.CapUnits(pool.Excess(key), (double)item.Amount, item.Type.GetItemInfo().UsesFractions);
-            if (targetAmount.HasValue)
-            {
-                var cap = (double)targetAmount.Value;
-                if (cap < units) units = cap;
-            }
+            if (targetAmount.HasValue) units = Math.Min(units, (double)targetAmount.Value);
             pool.TookOut(key, units);
             return Roles.Amount(units, item);
         }
@@ -125,10 +119,9 @@ namespace IngameScript
             if (pendingTarget == null) return CommitResult.ItemGone;
             var moved = pendingToFront
                 ? CommitToFront(dry)
-                : !dry && inv.TransferItemTo(pendingTarget, pendingItem, pendingAmount);
+                : !dry && Inventory.TransferItemTo(pendingTarget, pendingItem, pendingAmount);
             var result = moved ? CommitResult.Moved : ClassifyFailure();
-            var amount = pendingAmount.HasValue ? (double)pendingAmount.Value : (double)pendingItem.Amount;
-            pendingAcceptor.CompleteTransfer(amount, moved);
+            pendingAcceptor.CompleteTransfer((double)(pendingAmount ?? pendingItem.Amount), moved);
             pendingAcceptor = null;
             return result;
         }
@@ -137,8 +130,7 @@ namespace IngameScript
         // target filled meanwhile from a genuine refusal — only the last deserves "can't reach".
         CommitResult ClassifyFailure()
         {
-            buffer.Empty();
-            inv.GetItems(buffer);
+            Refresh();
             foreach (var item in buffer)
                 if (item.ItemId == pendingItem.ItemId)
                     return pendingAcceptor.Accepts(pendingItem.Type) ? CommitResult.Refused : CommitResult.TargetFull;
@@ -149,23 +141,11 @@ namespace IngameScript
         // stackIfPossible=false keeps the arrival its own front stack rather than trusting merge semantics near an index.
         bool CommitToFront(bool dry)
         {
-            buffer.Empty();
-            inv.GetItems(buffer);
+            Refresh();
             for (var i = 0; i < buffer.Count; i++)
                 if (buffer[i].ItemId == pendingItem.ItemId)
-                    return !dry && inv.TransferItemTo(pendingTarget, i, 0, false, pendingAmount);
+                    return !dry && Inventory.TransferItemTo(pendingTarget, i, 0, false, pendingAmount);
             return false;
         }
-
-        // The bottle sweep's return-target face: never in the routing index, so room for one unit is its only gate.
-        public IMyInventory Inventory => inv;
-        public bool Accepts(MyItemType type) => inv.CanItemsBeAdded(1, type);
-        public MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
-        public void CompleteTransfer(double amount, bool moved) { }
-        public IEnumerable<string> AcceptedCategories => noCategories;
-        public bool IsCatchAll => false;
-        public int Priority => 0;
-        public bool IsDemand => false;
-        public string Name => "";
     }
 }

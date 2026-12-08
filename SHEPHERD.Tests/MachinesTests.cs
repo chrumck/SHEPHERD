@@ -14,7 +14,7 @@ namespace SHEPHERD.Tests
         [InlineData(Role.Processor, DrainMode.EvictForeign)]
         public void DrainModeFollowsRole(Role role, DrainMode expected)
         {
-            Assert.Equal(expected, Roles.DrainModeFor(role));
+            Assert.Equal(expected, Roles.InputDrainFor(role, false));
         }
 
         // A disassembling assembler's inventories run in reverse: input (0) holds the PRODUCED materials (harvest

@@ -30,7 +30,7 @@ namespace IngameScript
         public const string BuilderPrefix = "MyObjectBuilder_";
 
         public static string ShortTypeId(string typeId) =>
-            string.IsNullOrEmpty(typeId) ?
+            typeId == null ?
                 "" :
                 typeId.Starts(BuilderPrefix) ?
                 typeId.Cut(BuilderPrefix.Length) :
@@ -43,9 +43,12 @@ namespace IngameScript
         // once. Static is safe: it holds strings, never a block, and a world has a bounded set of item types.
         static readonly Dictionary<string, string> builtIns = new Dictionary<string, string>();
 
-        public static string ForKey(string key)
+        // With overrides, the routing category: routing keys on the string, so a custom override token routes to a
+        // [SHEPHERD:token] container.
+        public static string ForKey(string key, CategoryOverrides overrides = null)
         {
             string cat;
+            if (overrides != null && overrides.Entries.Get(key, out cat)) return cat;
             if (!builtIns.Get(key, out cat))
             {
                 var slash = key.IndexOf('/');
@@ -54,30 +57,19 @@ namespace IngameScript
             return cat;
         }
 
-        // Routing keys on the string, so a custom override token routes to a [SHEPHERD:token] container.
-        public static string ForKey(string key, CategoryOverrides overrides)
-        {
-            string cat;
-            return overrides != null && overrides.TryGet(key, out cat) ? cat : ForKey(key);
-        }
-
         // Deliberately coarse, by TypeId alone: subtype refinement is the override map's job.
         public static string For(string typeId)
         {
-            if (string.IsNullOrEmpty(typeId)) return Categories.Others;
-
-            var t = ShortTypeId(typeId);
-
-            switch (t)
+            switch (ShortTypeId(typeId))
             {
                 case "Ore": return Categories.Ores;
                 case "Ingot": return Categories.Ingots;
                 case "Component": return Categories.Components;
-                case "PhysicalGunObject": return Categories.Tools;
                 case "AmmoMagazine": return Categories.Ammo;
                 case "ConsumableItem": return Categories.Consumables;
+                case "PhysicalGunObject":
                 // Gas/oxygen bottles group with hand equipment; no separate bottle bucket.
-                case "GasContainerObject": return Categories.Tools;
+                case "GasContainerObject":
                 case "OxygenContainerObject": return Categories.Tools;
                 default: return Categories.Others;
             }
@@ -85,8 +77,7 @@ namespace IngameScript
 
         // The token is not checked against the built-ins: a custom category is valid.
         public static bool IsValidOverride(string key, string value) =>
-            key != null && key.IndexOf('/') > 0
-            && !string.IsNullOrEmpty(value) && value.Trim().Length > 0;
+            key?.IndexOf('/') > 0 && value?.Trim().Length > 0;
 
         // A cheap prefilter for the bottle sweep, so it doesn't offer every tank each unrelated item just to find
         // bottles. Takes a TypeId or an item key.
@@ -100,14 +91,9 @@ namespace IngameScript
     // Memory is the source of truth; the [Categories] section is a mirror written on change.
     public partial class CategoryOverrides
     {
-        readonly Dictionary<string, string> map = new Dictionary<string, string>();
-
-        public IEnumerable<KeyValuePair<string, string>> Entries => map;
+        public readonly Dictionary<string, string> Entries = new Dictionary<string, string>();
 
         // Lookups use the prefix-free key, so a hand-written MyObjectBuilder_ key is normalized here or it never matches.
-        public void Set(string key, string category) => map[Category.ShortTypeId(key)] = category;
-        public bool Remove(string key) => map.Remove(key);
-        public void Clear() => map.Empty();
-        public bool TryGet(string key, out string category) => map.Get(key, out category);
+        public void Set(string key, string category) => Entries[Category.ShortTypeId(key)] = category;
     }
 }

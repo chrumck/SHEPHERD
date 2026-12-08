@@ -10,23 +10,21 @@ namespace IngameScript
     public class StateChannel
     {
         readonly Action<string> log;
-        readonly List<string> current = new List<string>();
+        public readonly List<string> Current = new List<string>();
         readonly List<string> active = new List<string>();
 
         public StateChannel(Action<string> log) { this.log = log; }
 
-        public List<string> Current => current;
-
-        public void Begin() => current.Empty();
+        public void Begin() => Current.Empty();
         // Null tolerated so a caller can pass an optional status straight through.
-        public void Push(string message) { if (message != null) current.Push(message); }
+        public void Push(string message) { if (message != null) Current.Push(message); }
 
         public void Commit()
         {
-            foreach (var message in current)
+            foreach (var message in Current)
                 if (!active.Contains(message)) { active.Push(message); log(message); }
             for (var i = active.Count - 1; i >= 0; i--)
-                if (!current.Contains(active[i])) active.RemoveAt(i);
+                if (!Current.Contains(active[i])) active.RemoveAt(i);
         }
     }
 
@@ -52,7 +50,5 @@ namespace IngameScript
             sb.Empty();
             for (var i = lines.Count - 1; i >= 0; i--) sb.Line(lines[i]);
         }
-
-        public void ClearDirty() => Dirty = false;
     }
 }

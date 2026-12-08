@@ -28,6 +28,7 @@ namespace SHEPHERD.Tests
             mock.SetupGet(b => b.HasInventory).Returns(hasInventory);
             mock.Setup(b => b.GetInventory(It.IsAny<int>())).Returns(new Mock<IMyInventory>().Object);
             mock.SetupGet(b => b.CubeGrid).Returns(GridOn(true));
+            if (!hasInventory) mock.As<IMyTextSurface>();   // a display
             return mock.Object;
         }
 
