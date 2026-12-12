@@ -142,7 +142,8 @@ namespace IngameScript
         static readonly Dictionary<string, int> groupOf = new Dictionary<string, int>();
         static readonly List<int> group = new List<int>(), starts = new List<int>(), order = new List<int>();
 
-        public static void Render(StringBuilder sb, ReservePool pool)
+        // page 0 = the whole list; page N = the Nth screenful of rows lines, the pool header included.
+        public static void Render(StringBuilder sb, ReservePool pool, int page = 0, int rows = 0)
         {
             var configured = pool.QuotaCount > 0;
             keys.Empty();
@@ -152,12 +153,19 @@ namespace IngameScript
             foreach (var key in keys) amounts.Push(pool.Count(key));
 
             double fill;
-            sb.Put(pool.Name.Length == 0 ? "(default)" : pool.Name).Put(" · ").Line(
+            sb.Put(pool.Name.Length == 0 ? "(default)" : pool.Name).Put(" · ").Put(
                 pool.Containers == 0 ? "no container"
                 : !configured ? "no quotas"
                 : pool.TryQuotaFill(out fill) ? (int)(fill * 100.0 + 0.5) + "%" : "all");
-            Lines(sb, configured ? pool : null);
+            var end = sb.Length;
+            var pages = Lines(sb.Line(), configured ? pool : null, page, rows - 1);
+            if (page > 0) sb.Insert(end, " · " + page + "/" + pages);
         }
+
+        // The text a screen draws: Monospace lines are 37 px at the font's own scale, which the game multiplies by
+        // 144/185, drawn at FontSize × the texture's shorter side ÷ 512 inside the surface less TextPadding % per side.
+        public static int Rows(float height, float padding, float fontSize, float textureSide) =>
+            (int)(height * (1 - padding / 50) / (28.8f * fontSize * textureSide / 512));
 
         // stockKeys/categories are parallel. A null category is the catch-all section: what the catch-all containers
         // hold, of any category.
@@ -176,7 +184,9 @@ namespace IngameScript
             Lines(sb, null);
         }
 
-        static void Lines(StringBuilder sb, ReservePool quotas)
+        // Returns how many pages of room lines the list takes. A type line never ends a page, and a page that starts
+        // mid-group repeats it: the type line + "/" + an item's name is the item's quota key.
+        static int Lines(StringBuilder sb, ReservePool quotas, int page = 0, int room = 0)
         {
             var width = 0;
             var levelWidth = 0;
@@ -207,11 +217,17 @@ namespace IngameScript
             }
             for (int g = 0, at = 0; g < starts.Count; g++) { var c = starts[g]; starts[g] = at; at += c; }
             for (var i = 0; i < keys.Count; i++) order[starts[group[i]]++] = i;
+            int pages = 1, used = 0;
             for (var n = 0; n < order.Count; n++)
             {
                 var j = order[n];
                 var key = keys[j];
-                if (n == 0 || group[j] != group[order[n - 1]]) sb.Line(TypeOf(key));
+                var head = n == 0 || group[j] != group[order[n - 1]];
+                if (page > 0 && used > 0 && used + (head ? 2 : 1) > room) { pages++; used = 0; }
+                head |= used == 0;
+                used += head ? 2 : 1;
+                if (page > 0 && pages != page) continue;
+                if (head) sb.Line(TypeOf(key));
                 sb.Put(' ').Put(Name(key).PadRight(width)).Put("  ").Put(levels[j]);
                 Quota q;
                 // All has no amount to measure against, and a 0 target none to divide by.
@@ -219,6 +235,7 @@ namespace IngameScript
                     sb.Append(' ', levelWidth - levels[j].Length).Put(((int)(amounts[j] / q.Target * 100.0 + 0.5) + "%").PadLeft(6));
                 sb.Line();
             }
+            return pages;
         }
 
         // The one place a display name is derived, so an alias lookup would replace only this.

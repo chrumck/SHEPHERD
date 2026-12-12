@@ -142,6 +142,10 @@ namespace IngameScript
 
         public static bool LeavesDust(double units, double stackUnits) => stackUnits - units < Dust;
 
+        // A whole-unit item's claim floors, so a gap under one unit claims nothing, and the game reports a transfer of
+        // nothing as done. A count a fraction short (399.96 of 400 small tubes) would otherwise "move" forever.
+        public static bool HasUnit(double units, MyItemType type) => units >= 1.0 || units > 0.0 && type.GetItemInfo().UsesFractions;
+
         // Through double, never float: MyFixedPoint's float operator scales in float, landing micro-units off on a
         // large or many-digit amount — a whole-stack move then strands a ~0 remnant.
         public static MyFixedPoint Amount(double units, MyInventoryItem item) =>

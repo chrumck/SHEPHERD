@@ -124,6 +124,12 @@ namespace IngameScript
             return Roles.Amount(units, item);
         }
 
+        public override void Unclaim()
+        {
+            request?.Complete(pendingClaim, 0.0);
+            pendingClaim = 0.0;
+        }
+
         public override void CompleteTransfer(double amount, bool moved)
         {
             if (group != null)
@@ -186,8 +192,9 @@ namespace IngameScript
 
     // A reserve container as a demand target sharing its pool's model. Like MachineFeed it may pull a stack out of a
     // category container, but it self-limits on COUNTS (the pool's per-item deficit), which volume can't bound.
-    // ClaimTransferAmount decrements the deficit so the pool doesn't over-pull within a cycle; the next recount
-    // corrects any drift.
+    // ClaimTransferAmount decrements the deficit so the pool doesn't over-pull within a cycle, and Unclaim gives a
+    // failed move's claim back: kept, a claim of the whole deficit would refuse the item from every source until the
+    // next recount.
     // Its rank comes from the demand tier, not a priority number. Built right before the routing index reads its
     // categories, so the pool's categories are taken as they stand then.
     public class ReserveIntake : CategoryAcceptor
@@ -206,7 +213,7 @@ namespace IngameScript
         public override bool Accepts(MyItemType type)
         {
             var key = ItemKey.Of(type);
-            if (pool.Deficit(key) <= 0.0) return false;
+            if (!Roles.HasUnit(pool.Deficit(key), type)) return false;
             var fits = Inventory.CanItemsBeAdded(1, type);
             var seen = fits ? pool.Room : pool.NoRoom;
             if (!seen.Contains(key)) seen.Push(key);
@@ -215,10 +222,19 @@ namespace IngameScript
 
         public override MyFixedPoint? ClaimTransferAmount(MyInventoryItem item)
         {
-            var key = ItemKey.Of(item.Type);
-            var units = Roles.CapUnits(pool.Deficit(key), (double)item.Amount, item.Type.GetItemInfo().UsesFractions);
-            pool.TookIn(key, units);
-            return Roles.Amount(units, item);
+            claimedKey = ItemKey.Of(item.Type);
+            claimed = Roles.CapUnits(pool.Deficit(claimedKey), (double)item.Amount, item.Type.GetItemInfo().UsesFractions);
+            pool.TookIn(claimedKey, claimed);
+            return Roles.Amount(claimed, item);
+        }
+
+        string claimedKey;
+        double claimed;
+
+        public override void Unclaim()
+        {
+            if (claimedKey != null) pool.TookOut(claimedKey, claimed);
+            claimedKey = null;
         }
     }
 
@@ -264,6 +280,7 @@ namespace IngameScript
         public bool DualRole;
         public bool Docked;
         public IMyTextSurface Surface; // a levels LCD's
+        public int Page, Screen; // a levels LCD's; page 0 = the whole list
     }
 
     public class ScanResult
@@ -361,7 +378,9 @@ namespace IngameScript
             var pool = tag.ReservePool ?? "";
             if (!block.HasInventory)
             {
-                if (tag.IsReserve) result.ReserveLcds.Push(new ReserveContainer { Block = block, Pool = pool, Docked = !home, Surface = ScreenOf(block, tag.Screen, result) });
+                if (tag.IsReserve)
+                    foreach (var l in tag.Levels)
+                        result.ReserveLcds.Push(new ReserveContainer { Block = block, Pool = l.Pool, Docked = !home, Page = l.Page, Surface = ScreenOf(block, l.Screen, result) });
                 else if (tag.IsDestination && home) result.StockLcds.Push(new Destination(block, null, tag) { Surface = ScreenOf(block, tag.Screen, result) });
                 return;
             }

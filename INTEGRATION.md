@@ -122,11 +122,13 @@ A tag ends at the first `]`.
 | `[SHEPHERD-Split]` | on a connector: SHEPHERD's reach ends there | |
 | `[SHEPHERD]`, `[SHEPHERD-DEBUG]`, `[SHEPHERD-LOG]` | | the status, profiler and log screens; `[SHEPHERD]` on a light makes a status light, never the status panel |
 | `[SHEPHERD-LIGHT]` | | a status light: a light's colour or a screen's background; the screen's text is left alone but turned black, so it may also carry a screen tag |
+| `…/N` at the end of a reserve tag, before any `.N`, e.g. `[SHEPHERD-RESERVE:Name/2]`, `[SHEPHERD-RESERVE/2.1]` | ignored | page N of the pool's levels, counted from 1; without it, the whole list. Each reserve tag on such a block is a levels screen of its own |
 | `….N` at the end of any tag, e.g. `[SHEPHERD-LOG.1]`, `[SHEPHERD:Ores.1]` | ignored | the screen of a block with several, counted from 0; default 0 |
 
 1. **Categories:** the built-ins are `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Consumables`, `Others`. Any
    other token is a custom category. A category token must not contain `[`, `]` or `,`, nor end in `:#` and a number
-   or in `.` and a number; a pool name must not contain `[` or `]`, nor end in `.` and a number.
+   or in `.` and a number; a pool name must not contain `[` or `]`, nor end in `.` and a number or in `/` and a
+   number above 0.
 2. **Reach:** SHEPHERD manages its own construct and every construct joined to it over connected connectors, except
    past a connector tagged `[SHEPHERD-Split]` (either end of the pair).
 3. **Never managed:** weapons, parachute hatches and welders (they pull their own ammo, canvas and components), and
@@ -193,10 +195,11 @@ Another program must not write them.
 Run with the PB's Run action and an argument (the player must own the PB):
 
 1. `learn` — enter learn mode; run it again to save and leave.
-2. `statsReset` — zero the `[SHEPHERD-DEBUG]` figures.
-3. `unloadShip` — unload every ship docked now, once; each is left alone again after one sort pass through its cargo.
+2. `abortLearn` — leave learn mode without saving anything.
+3. `statsReset` — zero the `[SHEPHERD-DEBUG]` figures.
+4. `unloadShip` — unload every ship docked now, once; each is left alone again after one sort pass through its cargo.
 
-`learn` and `unloadShip` act only on the leading PB (B1). A standing-by PB does nothing with them and answers in its
+`learn`, `abortLearn` and `unloadShip` act only on the leading PB (B1). A standing-by PB does nothing with them and answers in its
 detail pane `standing by - run <command> on <PB name> on <grid name>`, naming the leader.
 
 ---

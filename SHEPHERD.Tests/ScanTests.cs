@@ -312,10 +312,12 @@ namespace SHEPHERD.Tests
         [Fact]
         public void ReserveTagWithoutInventoryIsALevelsLcd()
         {
-            var scan = Classify(new[] { Block("Levels [SHEPHERD-RESERVE]", false), Block("Ammo [SHEPHERD-RESERVE:Ammo]", false) });
+            var scan = Classify(new[] { Block("Levels [SHEPHERD-RESERVE]", false), Block("Ammo [SHEPHERD-RESERVE:Ammo/2]", false) });
             Assert.Equal(2, scan.ReserveLcds.Count);
             Assert.Equal("", scan.ReserveLcds[0].Pool);   // bare: the default pool
+            Assert.Equal(0, scan.ReserveLcds[0].Page);    // the whole list
             Assert.Equal("Ammo", scan.ReserveLcds[1].Pool);
+            Assert.Equal(2, scan.ReserveLcds[1].Page);
             Assert.Empty(scan.Reserves);                  // a display is never a container
             Assert.Empty(scan.Managed);
         }
@@ -373,6 +375,19 @@ namespace SHEPHERD.Tests
             Assert.Same(cockpit[2], scan.DebugLcd);
             Assert.Same(pb[1], Assert.Single(scan.ReserveLcds).Surface);
             Assert.Empty(scan.Notes);
+        }
+
+        [Fact]
+        public void EveryReserveTagOnABlockIsItsOwnLevelsPanel()
+        {
+            IMyTextSurface[] cockpit;
+            var scan = Classify(Screens("Base01 Cockpit Base01 LCD [SHEPHERD-RESERVE:Base01/1.3] [SHEPHERD-RESERVE:Base01/2.4]", 5, out cockpit));
+            Assert.Equal(2, scan.ReserveLcds.Count);
+            Assert.Same(cockpit[3], scan.ReserveLcds[0].Surface);
+            Assert.Equal(1, scan.ReserveLcds[0].Page);
+            Assert.Same(cockpit[4], scan.ReserveLcds[1].Surface);
+            Assert.Equal(2, scan.ReserveLcds[1].Page);
+            Assert.All(scan.ReserveLcds, l => Assert.Equal("Base01", l.Pool));
         }
 
         [Fact]

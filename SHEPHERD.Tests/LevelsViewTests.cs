@@ -158,6 +158,72 @@ namespace SHEPHERD.Tests
             Assert.Equal(Lines("Ice · empty"), RenderStock("Ice", "Ore/Iron", Categories.Ores, 500));
         }
 
+        static ReservePool FivePlates()
+        {
+            var pool = new ReservePool("Foo");
+            foreach (var key in new[] { "Component/A", "Component/B", "Component/C", "Ingot/D", "Ingot/E" })
+                pool.SetQuota(key, Q("10"));
+            pool.Containers = 1;
+            pool.TookIn("Component/A", 10);
+            return pool;
+        }
+
+        static string Page(ReservePool pool, int page, int rows)
+        {
+            var sb = new StringBuilder();
+            LevelsView.Render(sb, pool, page, rows);
+            return sb.ToString();
+        }
+
+        [Fact]
+        public void APageShowsItsScreenfulAndRepeatsTheTypeLine()
+        {
+            var pool = FivePlates();
+            // 4 rows: the pool header + 3 lines. A type line never ends a page, so Ingot starts page 3.
+            Assert.Equal(Lines(
+                "Foo · 20% · 1/3",
+                "Component",
+                " A  10/10  100%",
+                " B  0/10     0%"), Page(pool, 1, 4));
+            Assert.Equal(Lines(
+                "Foo · 20% · 2/3",
+                "Component",                 // repeated: the page starts mid-group
+                " C  0/10     0%"), Page(pool, 2, 4));
+            Assert.Equal(Lines(
+                "Foo · 20% · 3/3",
+                "Ingot",
+                " D  0/10     0%",
+                " E  0/10     0%"), Page(pool, 3, 4));
+        }
+
+        [Fact]
+        public void APagePastTheEndShowsOnlyTheHeader()
+        {
+            Assert.Equal(Lines("Foo · 20% · 4/3"), Page(FivePlates(), 4, 4));
+        }
+
+        [Fact]
+        public void PageZeroIsTheWholeList()
+        {
+            Assert.Equal(Render(FivePlates()), Page(FivePlates(), 0, 4));
+        }
+
+        [Fact]
+        public void APageTooShortForATypeAndItemStillShowsOneItem()
+        {
+            var text = Page(FivePlates(), 5, 1);
+            Assert.Equal(Lines("Foo · 20% · 5/5", "Ingot", " E  0/10     0%"), text);
+        }
+
+        [Fact]
+        public void RowsFollowTheGamesTextLayout()
+        {
+            Assert.Equal(17, LevelsView.Rows(512, 2, 1, 512));        // a large LCD at its defaults: 491.5 / 28.8
+            Assert.Equal(8, LevelsView.Rows(512, 2, 2, 512));         // double font, half the lines
+            Assert.Equal(17, LevelsView.Rows(256, 2, 1, 256));        // a smaller texture draws smaller text
+            Assert.Equal(18, LevelsView.Rows(512, 0, 0.95f, 512));    // 512 / 27.36 = 18.7: whole lines only
+        }
+
         [Fact]
         public void LargeAmountsAreCompacted()
         {

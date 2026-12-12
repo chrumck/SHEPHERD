@@ -24,6 +24,8 @@ namespace IngameScript
         // A CLAIM, not a query: a demand target may book the amount against its live model, so call it exactly
         // once per prepared placement and never speculatively.
         public virtual MyFixedPoint? ClaimTransferAmount(MyInventoryItem item) => null;
+        // Gives back what the last claim booked, for a move that didn't happen.
+        public virtual void Unclaim() { }
         public virtual void CompleteTransfer(double amount, bool moved) { }
     }
 

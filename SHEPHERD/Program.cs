@@ -31,7 +31,7 @@ namespace IngameScript
         // so a script update never resets them.
         #endregion
 
-        const string ScriptVersion = "1.0.71";
+        const string ScriptVersion = "1.0.76";
 
         // Each item examined and each source finished draws it down, so one Step() is bounded whatever the grid size.
         // Higher shortens the idle full-scan cycle but pushes on both the peak and the average bar.
@@ -360,6 +360,7 @@ namespace IngameScript
             else if (argument == "configReload") ShowCommandResult("configReload is obsolete - edits load by themselves\n" + ApplyConfig());
             else if (argument == "learn") ShowCommandResult(ToggleLearn());
             else if (argument == "unloadShip") ShowCommandResult(UnloadShips());
+            else if (argument == "abortLearn") ShowCommandResult(AbortLearn());
             else if (argument == "statsReset")
             {
                 stats.Reset();
@@ -681,6 +682,10 @@ namespace IngameScript
 
         string RunOn(string command) => "standing by - run " + command + " on " + leader;
 
+        // Nothing learned reaches memory before the save, so dropping the sweep leaves no trace.
+        string AbortLearn() => leader != null ? RunOn("abortLearn") : !learnMode ? "not learning"
+            : LeaveLearn("learn aborted - nothing saved", true);
+
         // The fresh lap ResetWork starts walks every marked ship's cargo, and its end releases them.
         string UnloadShips()
         {
@@ -763,8 +768,9 @@ namespace IngameScript
             return true;
         }
 
-        void LeaveLearn(string outcome)
+        string LeaveLearn(string outcome, bool abort = false)
         {
+            if (abort) ResetWork();
             learnMode = learnSaving = false;
             learnStates.Begin();
             learnStates.Commit();
@@ -772,6 +778,7 @@ namespace IngameScript
             learnSkips.Commit();
             Log(outcome);
             ShowCommandResult(outcome);
+            return outcome;
         }
 
         string JobName(IStepJob job) =>
@@ -1567,8 +1574,10 @@ namespace IngameScript
         {
             renderBuffer.Empty();
             ReservePool pool;
+            var s = lcd.Surface;
             if (reservePools.Get(lcd.Pool, out pool) && (pool.QuotaCount > 0 || pool.Containers > 0))
-                LevelsView.Render(renderBuffer, pool);
+                LevelsView.Render(renderBuffer, pool, lcd.Page,
+                    s == null ? 0 : LevelsView.Rows(s.SurfaceSize.Y, s.TextPadding, s.FontSize, Math.Min(s.TextureSize.X, s.TextureSize.Y)));
             else renderBuffer.Put(ReservePool.Label(lcd.Pool)).Put(" · no quotas, no container");
             WriteSurface(lcd.Surface);
         }
@@ -1729,9 +1738,9 @@ namespace IngameScript
             echoText = ("SHEPHERD v" + ScriptVersion
                      + (leader != null ? " standing by\n" + leader
                                          + " leads\nTo lead: a higher priority= in\nthe Settings section of Custom Data\n\n"
-                        : learnMode ? " learning\nItems stay put. Run learn again\nto save and resume sorting\n\n"
+                        : learnMode ? " learning\nItems stay put. Run learn again\nto save, abortLearn to discard\n\n"
                         : " running\nLive info on tagged LCD panels\n\n")
-                     + "Commands: learn, statsReset,\nunloadShip"
+                     + "Commands: learn, abortLearn,\nstatsReset, unloadShip"
                      + (commandResult != null ? "\n\n" + commandResult : "")).Replace('[', '(').Replace(']', ')');
         }
 

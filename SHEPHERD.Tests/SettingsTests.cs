@@ -109,7 +109,7 @@ namespace SHEPHERD.Tests
             var h = Base("", out log);
             h.TickUntil(() => h.CustomData.Contains("statusWrapChars"));
             h.Command("configReload");
-            Assert.Contains("Commands: learn, statsReset,\nunloadShip\n\nconfigReload is obsolete - edits load by themselves\nreloaded", h.Echo);
+            Assert.Contains("Commands: learn, abortLearn,\nstatsReset, unloadShip\n\nconfigReload is obsolete - edits load by themselves\nreloaded", h.Echo);
         }
 
         [Fact]

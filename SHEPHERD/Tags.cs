@@ -25,8 +25,10 @@ namespace IngameScript
         public int DebugScreen;
         public int LogScreen;
         public int LightScreen;
-        public int Screen; // a levels or stock LCD's
+        public int Screen; // a stock LCD's
         public readonly List<string> Categories = new List<string>();
+        // One per reserve tag, so one block's screens can each show a pool or page; a container takes the last pool.
+        public readonly List<ReserveContainer> Levels = new List<ReserveContainer>();
     }
 
     public static class Tags
@@ -109,11 +111,15 @@ namespace IngameScript
                     {
                         // Any suffix but ':' (RESERVED, RESERVEX) is a prefix collision, not a reserve tag.
                         var pool = scope.Cut(7);
+                        var page = 0;
+                        var slash = pool.LastIndexOf('/');
+                        if (slash >= 0 && int.TryParse(pool.Cut(slash + 1), out page) && page > 0) pool = pool.Cut(0, slash);
+                        else page = 0;
                         if (pool.Length == 0 || pool[0] == ':')
                         {
                             info.HasTag = info.IsReserve = true;
                             info.ReservePool = pool.Length == 0 ? "" : pool.Cut(1);
-                            info.Screen = screen;
+                            info.Levels.Push(new ReserveContainer { Pool = info.ReservePool, Page = page, Screen = screen });
                         }
                     }
                 }

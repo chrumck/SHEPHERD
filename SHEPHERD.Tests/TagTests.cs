@@ -129,12 +129,35 @@ namespace SHEPHERD.Tests
 
             var levels = Tags.Parse("PB [SHEPHERD-RESERVE:Ship.1]");
             Assert.Equal("Ship", levels.ReservePool);
-            Assert.Equal(1, levels.Screen);
+            Assert.Equal(1, Assert.Single(levels.Levels).Screen);
             Assert.Equal("", Tags.Parse("PB [SHEPHERD-RESERVE.1]").ReservePool);
 
             var stock = Tags.Parse("PB [SHEPHERD:Ores,Ingots.1]");
             Assert.Equal(new[] { Categories.Ores, Categories.Ingots }, stock.Categories);
             Assert.Equal(1, stock.Screen);
+        }
+
+        [Fact]
+        public void ASlashNumberNamesALevelsPage()
+        {
+            var t = Tags.Parse("LCD [SHEPHERD-RESERVE:Base01/2]");
+            Assert.Equal("Base01", t.ReservePool);
+            Assert.Equal(2, Assert.Single(t.Levels).Page);
+
+            var screen = Tags.Parse("PB [SHEPHERD-RESERVE:Base01/3.1]");
+            Assert.Equal("Base01", screen.ReservePool);
+            Assert.Equal(3, screen.Levels[0].Page);
+            Assert.Equal(1, screen.Levels[0].Screen);
+
+            var bare = Tags.Parse("LCD [SHEPHERD-RESERVE/2]");
+            Assert.True(bare.IsReserve);
+            Assert.Equal("", bare.ReservePool);
+            Assert.Equal(2, bare.Levels[0].Page);
+
+            Assert.Equal(0, Tags.Parse("LCD [SHEPHERD-RESERVE:Base01]").Levels[0].Page);
+            Assert.Equal("A/0", Tags.Parse("[SHEPHERD-RESERVE:A/0]").ReservePool);   // pages count from 1
+            Assert.Equal("A/b", Tags.Parse("[SHEPHERD-RESERVE:A/b]").ReservePool);
+            Assert.False(Tags.Parse("[SHEPHERD-RESERVED/2]").IsReserve);
         }
 
         [Fact]

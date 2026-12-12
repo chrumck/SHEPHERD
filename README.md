@@ -19,16 +19,23 @@ paced off its own run time, and routing that keeps no saved state.
 
 [SSM](https://github.com/scotlandsyard/SpaceEngineersPlugins/tree/main/Projects/Sacrificial%20Stockpile%20Manager)
 is a client plugin by scotlandsyard, installed from the Pulsar plugin list. It gives you a full in-game interface
-to your grid's inventory: menus, LCD pages, sorting, quotas and crafting. The two complement each
-other: SSM is what you work from while you play, and SHEPHERD runs on the server, so it keeps the grid going
-whenever the server has it loaded, whether or not you're at it. Run both:
+to your grid's inventory: menus, LCD pages, sorting, quotas and crafting. The two are built to work together:
+SSM is what you work from while you play, and SHEPHERD runs on the server, so it keeps the grid going whenever
+the server has it loaded, whether or not you're at it. With SSM 1.6.0 or later:
 
-1. **SSM** for the interface and general grid management — checking stock, sorting on demand, unloading
-   ships, setting things up.
-2. **SHEPHERD** for automated, headless operation — sorting, machine feeding, reserves and crafting, within
-   the server's limits.
-3. **Give each job to one of them.** On a SHEPHERD grid leave SSM's Automation off, or keep its quotas, limits
-   and accepted items away from what SHEPHERD handles, so the two never move the same items back and forth.
+1. **SSM steps back by itself.** Where SHEPHERD runs, SSM leaves it the jobs it does — sorting, docked ships,
+   reactor and generator fuel, refineries, production output, crafting its `A` quotas, and bottles — so the two
+   never move the same items back and forth. SSM's Overview shows SHEPHERD's state with a row per job:
+   double-click one to keep that job in SSM.
+2. **Keep a `[SHEPHERD]` status screen.** SSM reads it to tell that SHEPHERD is running, takes every job back
+   if SHEPHERD stops (halted, its screen frozen, or its block off), and hands them back when it runs again.
+3. **Export setup to SHEPHERD** (in SSM's Overview) turns an SSM setup into SHEPHERD tags and Custom Data in one
+   go, after showing you what it will change.
+4. **Unload docked ships** in SSM runs SHEPHERD's `unloadShip`, so the cargo goes into SHEPHERD's containers.
+5. **Tag `[SHEPHERD-Off]` on lockers you keep stocked in SSM**, or SHEPHERD empties them; SSM warns about each one.
+
+Details are in SSM's guide,
+[Working with SHEPHERD](https://github.com/scotlandsyard/SpaceEngineersPlugins/tree/main/Projects/Sacrificial%20Stockpile%20Manager#working-with-shepherd).
 
 ---
 
@@ -57,7 +64,7 @@ Everything is driven by block names. The `SHEPHERD` keyword and the word after i
 | `[SHEPHERD:Ores:#5]` | Fill priority: higher fills first (default `0`, negatives allowed). Applies to every category on the container, `*` included. |
 | `[SHEPHERD-Off]` | Leave this block completely alone. |
 | `[SHEPHERD-Split]` | On a connector: nothing beyond it is managed (see **Docked ships**). |
-| `[SHEPHERD-RESERVE]`, `[SHEPHERD-RESERVE:Name]` | Reserve-pool container (see **Reserve pools**). |
+| `[SHEPHERD-RESERVE]`, `[SHEPHERD-RESERVE:Name]` | Reserve-pool container (see **Reserve pools**). On a screen, its levels; `/N` shows page N of them: `[SHEPHERD-RESERVE:Name/2]` (see **Displays**). |
 | `[SHEPHERD-Main]`, `[SHEPHERD-Coop]` | The assembler SHEPHERD crafts on, and the ones that help it (see **Assembler modes**). |
 | `[SHEPHERD]`, `[SHEPHERD-LOG]`, `[SHEPHERD-DEBUG]` | Status, log and run-time screens; `[SHEPHERD]` on a light makes it a status light (see **Displays**). Add `.N` for screen N of a cockpit or programmable block: `[SHEPHERD-LOG.1]`. |
 | `[SHEPHERD-LIGHT]` | Status light: shows the status panel's verdict as a light's colour or a screen's background, leaving the screen's text alone but black (see **Displays**). |
@@ -110,7 +117,8 @@ Name any block with a screen. All are optional. Only the first `[SHEPHERD]`, `[S
 
 **A block with several screens** (a cockpit, a programmable block, a button panel): end the tag in `.N` to
 pick screen N, counted from 0 — `[SHEPHERD-LOG.1]`, `[SHEPHERD-RESERVE:Ammo.2]`, `[SHEPHERD:Ores.1]`. Without
-it, screen 0. One block can carry several screens' tags: `Cockpit [SHEPHERD.0] [SHEPHERD-LOG.1]`. A screen the
+it, screen 0. One block can carry several screens' tags: `Cockpit [SHEPHERD.0] [SHEPHERD-LOG.1]`, or two pages of
+one pool, `Cockpit [SHEPHERD-RESERVE:Ammo/1.1] [SHEPHERD-RESERVE:Ammo/2.2]`. A screen the
 block doesn't have is a status line (`Cockpit [SHEPHERD-LOG.4]: no screen 4`), and that panel goes to the next
 block tagged for it.
 
@@ -172,6 +180,13 @@ block tagged for it.
    Ore
     Iron            12.3k/All
    ```
+   **A list too long for one screen** can be split into pages: end the pool in `/N` for page N, counted from 1 —
+   `[SHEPHERD-RESERVE:Ammo/2]`, `[SHEPHERD-RESERVE/2]` for the default pool, `[SHEPHERD-RESERVE:Ammo/2.1]` for page
+   2 on screen 1. A page is as many lines as fit on that screen at its font size, so give the pages of one set the
+   same screen size, font size and padding. The header shows the page and how many the list needs at that size
+   (`Ammo · 68% · 2/3`): when it reads `/4` and you have three pages, add one. A page that starts inside a group
+   repeats the group's type line. Without `/N` a screen shows the whole list, so one big screen can show it all
+   while small ones elsewhere show it in pages.
 5. **`[SHEPHERD:Ores,Ingots]` — stock.** Every item of those categories on the grid (containers, machine
    inputs, docked cargo it unloads) with how many you have. `*` adds what your catch-all containers hold.
    Refreshes once per sort cycle, so on a busy grid it can lag a minute or more.
@@ -413,7 +428,8 @@ SHEPHERD crafts only on assemblers you tag:
 4. Output is collected from every base assembler, tagged or not, and from a docked ship's with
    `dockedProduction=true`.
 5. Sacrificial Stockpile Manager and BaR Maid use their own marks (`[TIM]` in Custom Data), which SHEPHERD
-   doesn't read. If you run one of them too, give it different assemblers.
+   doesn't read. SSM gives assemblers tagged `[SHEPHERD-Main]` or `[SHEPHERD-Coop]` only SHEPHERD's orders by
+   itself; if you run BaR Maid too, give it different assemblers.
 
 | Message | Meaning |
 |---|---|
@@ -444,7 +460,8 @@ SHEPHERD crafts only on assemblers you tag:
    learn Reserve:Ship Component/SteelPlate=2000
    conflict Component/Explosives: Components, Explosives
    ```
-4. Run **`learn`** again to save and resume (`learn saved 2 categories, 1 reserve lines` in the log).
+4. Run **`learn`** again to save and resume (`learn saved 2 categories, 1 reserve lines` in the log), or
+   **`abortLearn`** to leave without saving anything (`learn aborted - nothing saved`).
 
 Rules:
 
@@ -455,8 +472,8 @@ Rules:
    `All` lines are left alone. An amount the line already allows changes nothing: more than an `M` amount, or
    less than an `L` one. A pool taught only from docked ships gets `docked=true`.
 4. Nothing is removed for being missing — delete lines by hand.
-5. Nothing is saved until the second `learn`; a recompile discards the preview (your items stay where they
-   are).
+5. Nothing is saved until the second `learn`; `abortLearn` or a recompile discards the preview (your items
+   stay where they are).
 6. Conveyors keep running — switch off drills and collectors that feed teaching containers.
 7. Saving rewrites `[Categories]` (comments in it are lost); other Custom Data is untouched.
 8. With several SHEPHERD blocks, run it on the leader.
@@ -531,7 +548,7 @@ Docking and undocking are picked up within seconds (`docking changed - rescannin
 ## Several SHEPHERD programmable blocks
 
 Among one owner's SHEPHERD blocks on a ship or docked group, one leads and the rest **stand by** (move
-nothing; commands other than `learn` and `unloadShip` still work). A docked ship hands over to the base and takes over again ~10 s after
+nothing; commands other than `learn`, `abortLearn` and `unloadShip` still work). A docked ship hands over to the base and takes over again ~10 s after
 undocking. A block started while docked runs one scan before it stands by. Another player's SHEPHERD, or one beyond a `[SHEPHERD-Split]`, runs on its own.
 
 Who leads: highest `priority`, then station over ship, then large grid over small, then a fixed pick. A
@@ -553,6 +570,7 @@ Run the programmable block with one of these arguments (case-sensitive):
 | Argument | Does |
 |---|---|
 | `learn` | Enters learn mode; run again to save and resume. |
+| `abortLearn` | Leaves learn mode without saving anything (**Learn mode**). |
 | `statsReset` | Restarts the `[SHEPHERD-DEBUG]` measurement window. |
 | `unloadShip` | Unloads every ship docked now, once (**Docked ships**). |
 

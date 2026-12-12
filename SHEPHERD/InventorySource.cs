@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using VRage;
 using VRage.Game.ModAPI.Ingame;
@@ -62,7 +61,7 @@ namespace IngameScript
                 if (pool == null) return true;
                 var key = ItemKey.Of(type);
                 Quota q;
-                return !pool.Quotas.Get(key, out q) || pool.Excess(key) > 0.0;
+                return !pool.Quotas.Get(key, out q) || Roles.HasUnit(pool.Excess(key), type);
             }
             var freeVol = (double)(float)Inventory.MaxVolume - (double)(float)Inventory.CurrentVolume;
             return Roles.IsForeign(freeVol, type.GetItemInfo().Volume, Inventory.CanItemsBeAdded(1, type));
@@ -84,32 +83,28 @@ namespace IngameScript
 
         // Captures the item by value so Commit can move it by id. A refill tank's lift skips the source cap and pool
         // count: the sweep returns the bottles here before any other job runs, and capped to the excess, a reserve's
-        // bottles at or under target would never be refilled.
+        // bottles at or under target would never be refilled. The target is offered only the excess: it books what it
+        // claims, and a reserve booked for a whole stack it never got would refuse that item from every other source
+        // until the next recount.
         public void Prepare(int index, CategoryAcceptor target)
         {
             pendingItem = buffer[index];
             pendingTarget = target.Inventory;
             pendingAcceptor = target;
-            var amount = target.ClaimTransferAmount(pendingItem);
-            pendingAmount = target is RefillStation ? amount : ClaimExcess(pendingItem, amount);
+            var key = KeyAt(index);
+            Quota q;
+            var capped = !(target is RefillStation) && mode == DrainMode.KeepQuota && pool != null && pool.Quotas.Get(key, out q);
+            var offer = capped
+                ? new MyInventoryItem(pendingItem.Type, pendingItem.ItemId, Roles.Amount(Roles.CapUnits(pool.Excess(key), (double)pendingItem.Amount, pendingItem.Type.GetItemInfo().UsesFractions), pendingItem))
+                : pendingItem;
+            pendingAmount = target.ClaimTransferAmount(offer) ?? (capped ? offer.Amount : (MyFixedPoint?)null);
+            // Decremented here so a sibling container sees the reduced excess this cycle; a short commit only
+            // under-drains until the next recount.
+            if (capped) pool.TookOut(key, (double)pendingAmount.Value);
             // A machine consumes its input front-first and greedy top-ups merge into the front stack, so a demand
             // delivery behind one would never be processed while its in-flight cover suppresses re-requesting.
             var feed = target as MachineFeed;
             pendingToFront = feed != null && feed.IsConstrained;
-        }
-
-        // Decremented at Prepare so a sibling container sees the reduced excess this cycle; a short commit only
-        // under-drains until the next recount.
-        MyFixedPoint? ClaimExcess(MyInventoryItem item, MyFixedPoint? targetAmount)
-        {
-            if (mode != DrainMode.KeepQuota || pool == null) return targetAmount;
-            var key = ItemKey.Of(item.Type);
-            Quota q;
-            if (!pool.Quotas.Get(key, out q)) return targetAmount;
-            var units = Roles.CapUnits(pool.Excess(key), (double)item.Amount, item.Type.GetItemInfo().UsesFractions);
-            if (targetAmount.HasValue) units = Math.Min(units, (double)targetAmount.Value);
-            pool.TookOut(key, units);
-            return Roles.Amount(units, item);
         }
 
         // The one conveyor-bound call, alone on its tick so the headroom under the bar absorbs a coincident GC pause.
@@ -117,9 +112,14 @@ namespace IngameScript
         public CommitResult Commit(bool dry)
         {
             if (pendingTarget == null) return CommitResult.ItemGone;
-            var moved = pendingToFront
+            // The game reports a transfer of nothing as done, and a "move" that moves nothing would be retried as
+            // progress instead of trying the next target.
+            var moved = !(pendingAmount <= 0) && (pendingToFront
                 ? CommitToFront(dry)
-                : !dry && Inventory.TransferItemTo(pendingTarget, pendingItem, pendingAmount);
+                : !dry && Inventory.TransferItemTo(pendingTarget, pendingItem, pendingAmount));
+            // Undone before the failure is classified: a claim that took the target's whole deficit would make a
+            // refused move read as a full target, and the "can't reach" warning would never show.
+            if (!moved) pendingAcceptor.Unclaim();
             var result = moved ? CommitResult.Moved : ClassifyFailure();
             pendingAcceptor.CompleteTransfer((double)(pendingAmount ?? pendingItem.Amount), moved);
             pendingAcceptor = null;
