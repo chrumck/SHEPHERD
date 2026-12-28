@@ -62,6 +62,7 @@ Everything is driven by block names. The `SHEPHERD` keyword and the word after i
 | `[SHEPHERD:Ores,Ingots]` | Container for these categories. |
 | `[SHEPHERD:*]` | Catch-all: takes anything with no home of its own, and overflow. Give at least one container this. |
 | `[SHEPHERD:Ores:#5]` | Fill priority: higher fills first (default `0`, negatives allowed). Applies to every category on the container, `*` included. |
+| `[SHEPHERD:1.2]` | On a reactor, an O2/H2 generator or a refinery: fill this one to 1.2 % of its volume, whatever `[Settings]` says for its kind (see **Machines** under **Settings**). |
 | `[SHEPHERD-Off]` | Leave this block completely alone. |
 | `[SHEPHERD-Split]` | On a connector: nothing beyond it is managed (see **Docked ships**). |
 | `[SHEPHERD-RESERVE]`, `[SHEPHERD-RESERVE:Name]` | Reserve-pool container (see **Reserve pools**). On a screen, its levels; `/N` shows page N of them: `[SHEPHERD-RESERVE:Name/2]` (see **Displays**). |
@@ -139,11 +140,20 @@ block tagged for it.
    refine Ingot/Iron: output has no room                 ← blocked
    craft Component/SteelPlate: disassembly queued        ← waiting for the opposite order
    learn Component/ModAlloy: batch some on Main Assembler   ← needs you: queue a batch there
-   can't reach Refinery for Ores - check conveyor/sorter        ← needs you
+   can't move Ore/Iron from Drill 2 on Miner to Refinery - no conveyor path   ← needs you
    reserve Ship full - no room for AmmoMagazine/NATO_5p56x45mm   ← needs you: make room in its containers
    reserves Ammo and Ship both want All of Ingot/Iron - only one fills   ← needs you
    clearing stalled disassembly queue on Assembler 3     ← fixing it itself
    ```
+   **`can't move … from <block> on <grid> to <container>`** names the item and the block it is stuck in, and why:
+   1. `no conveyor path`: nothing links the two in that direction. Look for a missing or damaged conveyor, a sorter
+      facing the wrong way, a connector in trade mode, or a block owned by an enemy.
+   2. `sorter or small tube in the way`: they are linked, but this item can't pass: a sorter filters it out, or it is a
+      large item (a steel plate, a motor) and part of the way is small conveyor.
+   3. `and others` after the block: more than one block fails to reach that container, so look at the container's end first.
+
+   To find a block, select it in the terminal and tick **Show on HUD**. A line that clears by itself after a minute or two, as
+   after building or docking, needs nothing.
 2. **`[SHEPHERD-LOG]` — history.** The same lines timestamped, except the "doing it" ones, each logged once when it appears, plus
    events (started, learned a recipe, stood down, bad config line). A few diagnostics are log-only, such as
    a category with no container (the status panel already shows `──no route──`), and `no run for 12.3 s (wall
@@ -231,7 +241,7 @@ back. Keys are case-sensitive. An edit applies by itself within seconds of closi
 | `reactorFillPct` | `15` | 0–100 | How full SHEPHERD keeps reactor inputs, % of volume. `0` = don't feed. |
 | `gasGenFillPct` | `50` | 0–100 | Same for O2/H2 generators. |
 | `refineryFillPct` | `30` | 0–100 | Same for refineries. `0` also stops refining for `A` quotas. |
-| `bottleSweepMinutes` | `3` | ≥ 0 | How often stored gas bottles are refilled through a gas tank. After the script has gone unrun for a while (a server freezes an offline player's grids until they log in), the next sweep waits a full interval. `0` = never. |
+| `bottleSweepMinutes` | `3` | ≥ 0 | How often stored gas bottles are refilled through a gas tank. The first sweep runs as soon as the script has warmed up. `0` = never. |
 | `sortPassSeconds` | `60` | ≥ 0 | Longest sort pass before a rescan refreshes plans and counts (~8 % throughput cost). `0` = no limit. |
 | `priority` | `0` | whole number | Which of several SHEPHERD blocks leads; higher wins. |
 | `factionShare` | `false` | | Also manage blocks other players shared with your faction. |
@@ -239,8 +249,9 @@ back. Keys are case-sensitive. An edit applies by itself within seconds of closi
 | `dockedFuel` | `false` | | Also top up a docked ship's reactors and generators (never empties them). |
 | `autoUnloadShip` | `false` | | Unload every docked ship whenever it docks, not only on `unloadShip`. |
 | `feedCoMgToD2Processor` | `false` | | Also feed cobalt and magnesium ore to the Deuterium Processor (TDU Server Mod Pack), which turns 400 cobalt or 200 magnesium into 1 deuterium ore. |
+| `feedConsumersFromReserve` | `false` | | Also feed reactors and O2/H2 generators from the base's reserve containers, below their quotas too (see **Reserve pools**). |
 | `peakMs` | `1.5` | 0.001–1000 | A run longer than this backs SHEPHERD off, its time divided by sim speed as the limiter counts it; set it to your server's per-run limit. |
-| `parkSim` | `0.75` | 0–0.99 | Park while sim speed keeps dropping below this. `0` = never park. |
+| `parkSim` | `0.75` | 0–0.99 | Park once sim speed averages below this over a whole second, as the limiter measures it. Shorter dips only hold transfers back for about 5 s. `0` = never park. |
 | `resumeSim` | `0.8` | up to 1 | Resume once average sim speed is back above this and `parkCalmSeconds` have passed. Must be ≥ `parkSim`, or both revert. |
 | `parkCalmSeconds` | `5` | ≥ 0 | A park also waits until sim speed has stayed above `parkSim` this long, since lag comes in waves. Each park within a minute of the last resume doubles it, up to 16×; a minute without a park resets it. `0` = no hold. |
 | `backoffSim` | `1` | 0–1 | The `peakMs` back-off applies only below this sim speed. `1` = always, `0` = never. |
@@ -249,19 +260,26 @@ back. Keys are case-sensitive. An edit applies by itself within seconds of closi
 | `startupSeconds` | `45` | ≥ 0 | For this long after a start's first run (real seconds), SHEPHERD bundles its slow first steps into fewer runs and skips the `peakMs` back-off and the `parkSim` park. Keep it inside your server's startup allowance. `0` = off. |
 | `statusWrapChars` | `40` | 0–1000 | Status-panel messages longer than this break onto indented lines, so a font sized to fill the panel with its bars doesn't cut them off. `0` = never break. |
 
-**Machines.** A machine below its target pulls fuel or ore ahead of storage, refilled once it has burnt a
+**Machines.** A machine below its target pulls fuel or ore ahead of storage (from a reserve only the surplus it would trim
+anyway, unless `feedConsumersFromReserve=true`), refilled once it has burnt a
 quarter of the target; a refinery on a shortage you set up is filled at once. When there isn't enough for
 every machine of a kind, the emptiest is fed first and the supply is shared, so they all sit at the same
 fraction of their targets; fuel already in a machine is never moved to another. Output is collected every
 15 s, or at once when a reserve or machine wants it. SHEPHERD turns off **Use Conveyor System** on every
 base machine it feeds and never turns it back on. On a kind set to `0` or a block tagged `[SHEPHERD-Off]`,
-switch it back on yourself and it stays on. A machine is fed whatever it accepts, modded fuels and ores included,
+switch it back on yourself and it stays on. **For a machine of its own fill,** tag it with the percentage, 0–100 with
+decimals: `[SHEPHERD:1.2]`. It overrides the kind's setting either way, so it also feeds one machine of a kind set to
+`0`, and `[SHEPHERD:0]` feeds one nothing. Use it for a modded generator or reactor whose fuel is dear or tiny.
+SHEPHERD never takes fuel back out, so remove what is already above the amount yourself.
+A machine is fed whatever it accepts, modded fuels and ores included,
 with one exception: the Deuterium Processor gets no cobalt or magnesium ore unless `feedCoMgToD2Processor=true`,
 and never for an ingot shortage, since it makes no ingots from them. With its own conveyor on, the processor pulls
 them in by itself.
 
-**Bottles.** A script can't read a bottle's fill, so every sweep refills them all, full or not, reserve
-containers included — hence the long interval. SHEPHERD turns off **Auto-Refill** on each base gas tank it
+**Bottles.** A script can't read a bottle's fill, so a sweep sends each stored stack through a gas tank, reserve
+containers included, until a refill uses no gas. That stack is full, and SHEPHERD leaves it alone from then on,
+unless it is moved to another container or the script restarts. Tanks that are switched off or have no power are
+not used. SHEPHERD turns off **Auto-Refill** on each base gas tank it
 refills bottles in: with it on, the tank refills inside every move into it, a second costly call in that run, and
 the sweep leaves no bottles in a tank anyway. With `bottleSweepMinutes=0` it changes nothing.
 
@@ -314,6 +332,11 @@ several containers.
 5. **Give a pool room for its quotas.** When a pool is short of an item that waits elsewhere but none of its
    containers can take one more, the status panel shows `reserve Ship full - no room for <item>`. That waiting stock
    still counts as on hand, so an `A` quota doesn't craft more either.
+6. **A reserve's fuel is held back from your machines**, so ice or uranium under a quota doesn't run the base. With
+   `feedConsumersFromReserve=true`, reactors and O2/H2 generators are fed from it whatever its mode, down to nothing
+   if need be, and the pool fills up again from storage when there is some. Refineries never take a quota's ore, a pool
+   without quotas is still left alone, and a docked ship's reserves never feed the base. A docked ship's own machines
+   are fed from the base only with `dockedFuel=true`.
 
 ### 2. Write the quotas
 
@@ -358,8 +381,8 @@ A trailing `A` lets SHEPHERD make the difference. Crafting needs an assembler ta
    item in several pools add up: `100MA` in two pools makes 200. One `A` line covers every pool quoting the item:
    with `200MA` in one pool and a plain `60` in another, both shortfalls are crafted, with at most 200 (the sum
    of the `A` amounts) queued at a time. Without any `A` line for the item, nothing is crafted for it.
-2. Ingots are refined, never disassembled (`500LA` on an ingot acts as `500L`). Ore can't be made. `AllA`
-   is invalid.
+2. Ingots are refined, never disassembled (`500LA` on an ingot acts as `500L`). Ore can't be made, unless an
+   assembler makes it: Caisirium crystals work out of the box (see **Assembler modes**). `AllA` is invalid.
 3. **Assembling adds to queues and never takes away your units** — SHEPHERD never clears or reorders queues.
    Units it adds join the item's last queue entry rather than starting a new one, so the queue stays short and
    the `Coop`s, which take work only from the first entry, get batches big enough to share.
@@ -369,7 +392,7 @@ A trailing `A` lets SHEPHERD make the difference. Crafting needs an assembler ta
    so after that it trims only what it queues next; its own disassembly is always trimmed.
    A shortfall is queued on the `Main` assembler; its `Coop` assemblers share the work through the game's
    cooperative mode. When several assemblers take orders (a docked ship's `Main` with `dockedProduction=true`,
-   a Survival Kit tagged `[SHEPHERD-Coop]`), it's split by speed (the Advanced Assembler Unit from TDU Server Mod Pack v2 5×,
+   a Survival Kit or a specialised assembler tagged `[SHEPHERD-Coop]`), it's split by speed (the Advanced Assembler Unit from TDU Server Mod Pack v2 5×,
    Basic Assembler 0.7×, Survival Kit 0.3×, plus speed modules) and by what's already queued — the Coops that are
    on count as one pool shared by every Main, since each takes work from whichever Main it reaches. A share under 5
    units is folded into the others.
@@ -415,7 +438,7 @@ SHEPHERD crafts only on assemblers you tag:
 | Tag in the assembler's name | SHEPHERD | Cooperative mode |
 |---|---|---|
 | `[SHEPHERD-Main]` | queues orders, tests modded blueprints, disassembles when there's no Coop | switched off |
-| `[SHEPHERD-Coop]` | queues nothing — the assembler helps its Main; one may be lent to disassembly | switched on (off while lent) |
+| `[SHEPHERD-Coop]` | queues nothing — the assembler helps its Main; one may be lent to disassembly (a specialised one takes orders, 4 below) | switched on (off while lent) |
 | no tag | never queues on it | untouched |
 
 1. **Tag one Main per base or ship**, and Coop on the assemblers that should help it. Untagged assemblers
@@ -425,9 +448,14 @@ SHEPHERD crafts only on assemblers you tag:
    and one that doesn't match is reported instead. A base Coop found in Disassembly is switched back to
    Assembly once its queue is empty — the game lets a Coop help only in Assembly mode.
 3. A Survival Kit can't cooperate: tagged Coop, it takes orders like a Main.
-4. Output is collected from every base assembler, tagged or not, and from a docked ship's with
+4. **A specialised assembler** — one that can't build a steel plate, such as the Food Processor, the Prototech
+   Assembler or TDU's Caisirium Crystalizator — has no work to share with a Main. Tagged `[SHEPHERD-Coop]` beside
+   your Main, it takes its own orders for what only it can make: with `Ore/CaisiriumCrystals=24000A`, SHEPHERD queues
+   crystals on the Crystalizator. They are made from the raw Caixirite compound; for the synthetic one, add
+   `Ore/CaisiriumCrystals=CaisiriumSyntheticCrystal:12` under `[Recipes]`.
+5. Output is collected from every base assembler, tagged or not, and from a docked ship's with
    `dockedProduction=true`.
-5. Sacrificial Stockpile Manager and BaR Maid use their own marks (`[TIM]` in Custom Data), which SHEPHERD
+6. Sacrificial Stockpile Manager and BaR Maid use their own marks (`[TIM]` in Custom Data), which SHEPHERD
    doesn't read. SSM gives assemblers tagged `[SHEPHERD-Main]` or `[SHEPHERD-Coop]` only SHEPHERD's orders by
    itself; if you run BaR Maid too, give it different assemblers.
 
@@ -439,7 +467,7 @@ SHEPHERD crafts only on assemblers you tag:
 | `craft X: no Main assembler` | No assembler is tagged `[SHEPHERD-Main]`. |
 | `craft X: Main assembler off` | Turn it on. |
 | `craft X: Main assembler disassembling` | Waits for the disassembly to finish. |
-| `craft X: no assembler` | The `Main` can't make X. |
+| `craft X: no assembler` | The `Main` can't make X. If a specialised assembler can, tag it `[SHEPHERD-Coop]` and switch it on. |
 | `learn X: no Main assembler` | Learning a blueprint needs a `[SHEPHERD-Main]` on the base itself; a docked ship's doesn't count. |
 | `disassemble X: no free assembler` | The surplus waits until the base `Main` is empty or a `Coop` is switched on. |
 | `disassemble X: …` (other reasons) | Same meaning as the `craft X: …` line with that reason. |
@@ -495,7 +523,9 @@ a given name, queue it, and watch what comes out. Blueprint names often differ f
    [Yields]
    Ore/Modium=Ingot/Modium:0.25,Ingot/Iron:0.1
    ```
-   Delete a line to have it relearned.
+   Delete a line to have it relearned. If one queued unit makes several items, add the count to the recipe:
+   `Component/ModAlloy=ModAlloyBlueprint:5`. SHEPHERD can't see that number. An ore that an assembler makes needs
+   such a line too; it is never learned.
 3. **Ingredients stay invisible:** SHEPHERD can't tell what a modded component consumes — give its ingots
    `A` quotas too.
 
@@ -617,7 +647,7 @@ SHEPHERD on the same grid** — load SHEPHERD into the old programmable block or
 4. **Autocrafting:** no screen — an `A` quota line and one assembler tagged `[SHEPHERD-Main]` (**Assembler
    modes**). Your own queue entries are never touched; modded recipes are learned automatically (no switch — `learn` is for
    categories and loadouts).
-5. **Machines:** filled to a % of input volume (`reactorFillPct`, …) instead of fixed amounts; fed
+5. **Machines:** filled to a % of input volume (`reactorFillPct`, …, or `[SHEPHERD:1.2]` on one machine) instead of fixed amounts; fed
    machines' Use Conveyor System is turned off, as in GOAT.
 6. **Settings** live in Custom Data, so updates don't reset them.
 7. **Not in SHEPHERD:** internal sorting (never — it desyncs servers); automatic container assignment and
@@ -633,8 +663,9 @@ SHEPHERD on the same grid** — load SHEPHERD into the old programmable block or
    `[Production]`, `[Recipes]` and `[Yields]` sections, missing `[Settings]` keys and learned `[Reserve…]` lines,
    keeping your other lines and comments.
 2. **Weapons, parachute hatches and welders are left alone** — they pull their own ammo, canvas and
-   components. Nanobot Build and Repair blocks are welders to the game, so they are left alone too. A
-   modded weapon built on a conveyor-sorter block isn't recognised as one; tag it `[SHEPHERD-Off]`.
+   components. Nanobot Build and Repair blocks are welders to the game, so they are left alone too. So are conveyor
+   sorters: WeaponCore builds many guns and turrets on them (the Expanse pack's PDCs and railguns, for one), and a
+   plain sorter only passes items through.
 3. **Switched-off or broken machines get nothing**, and an off assembler's queue doesn't count, so its
    shortfall goes to another assembler taking orders — or, if it's the `Main`, waits
    (`craft X: Main assembler off`). A machine without power counts as on.

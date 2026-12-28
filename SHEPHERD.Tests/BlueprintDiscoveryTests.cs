@@ -24,6 +24,7 @@ namespace SHEPHERD.Tests
             public bool IsReceiver { get; set; } = true;
             public AssemblerMark Mark { get; set; } = AssemblerMark.Main;
             public bool CanCooperate => true;
+            public bool HasSwitch => true;
             public bool Cooperative { get; set; }
             public void SetCooperative(bool on, bool dry) { if (!dry) Cooperative = on; }
             public string Model => "LargeAssembler";

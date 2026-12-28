@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using Sandbox.ModAPI.Ingame;
 using VRage;
 using VRage.Game.ModAPI.Ingame;
 
@@ -19,6 +21,7 @@ namespace IngameScript
         CategoryAcceptor pendingAcceptor;
         MyFixedPoint? pendingAmount;             // null = whole stack
         bool pendingToFront;
+        string fedKey;                           // reserve fuel booked out for a machine; null = none
 
         public InventorySource(IMyInventory inventory, List<MyInventoryItem> sharedBuffer, DrainMode drainMode, ReservePool reservePool, CategoryOverrides categoryOverrides)
         {
@@ -48,6 +51,9 @@ namespace IngameScript
 
         public double AmountAt(int index) => (double)buffer[index].Amount;
 
+        // An item's id is unique only within its inventory.
+        public long IdAt(int index) => Inventory.Owner.EntityId ^ (long)buffer[index].ItemId << 32;
+
         // Eviction is a rare safety net: SE input constraints reject foreign items on every insertion path, so it only
         // bites if a mod or game update drops a type already inside from the constraint. SortJob limits where a
         // ToDemand stack may go (DemandOnly).
@@ -55,30 +61,55 @@ namespace IngameScript
         {
             if (mode == DrainMode.KeepAll) return false;
             if (mode == DrainMode.All || mode == DrainMode.ToDemand) return true;
-            var type = buffer[index].Type;
-            if (mode == DrainMode.KeepQuota)
+            if (mode == DrainMode.KeepQuota) return Spare(index);
+            if (mode == DrainMode.FeedQuota)
             {
-                if (pool == null) return true;
-                var key = ItemKey.Of(type);
-                Quota q;
-                return !pool.Quotas.Get(key, out q) || Roles.HasUnit(pool.Excess(key), type);
+                // Only what a machine feed is ever offered, so the rest of a loadout isn't walked along its route.
+                var cat = Category.ForKey(KeyAt(index));
+                return cat == Categories.Ores || cat == Categories.Ingots || Spare(index);
             }
+            var type = buffer[index].Type;
             var freeVol = (double)(float)Inventory.MaxVolume - (double)(float)Inventory.CurrentVolume;
             return Roles.IsForeign(freeVol, type.GetItemInfo().Volume, Inventory.CanItemsBeAdded(1, type));
         }
+
+        // Not held by a quota: above its target, or not a quota item at all.
+        bool Spare(int index)
+        {
+            Quota q;
+            var key = KeyAt(index);
+            return pool == null || !pool.Quotas.Get(key, out q) || Roles.HasUnit(Math.Min(pool.Excess(key), AmountAt(index)), buffer[index].Type);
+        }
+
+        bool Feeds(CategoryAcceptor target) => mode == DrainMode.FeedQuota && (target as MachineFeed)?.TakesReserve == true;
 
         public bool DemandOnly => mode == DrainMode.ToDemand;
 
         public bool IsSameAs(CategoryAcceptor acceptor) => acceptor.Inventory == Inventory;
 
+        // With its grid, since a docked ship's blocks often share the base's default names.
+        public override string Name
+        {
+            get
+            {
+                var block = Inventory.Owner as IMyTerminalBlock;
+                return block == null ? "?" : block.CustomName + " on " + block.CubeGrid.CustomName;
+            }
+        }
+
+        public bool HasPathTo(CategoryAcceptor target) => Inventory.IsConnectedTo(target.Inventory);
+
         // Room for one unit, not the whole stack, so a near-full higher-priority target still qualifies: Commit tops it
         // off and the rest spills on. A Min quota's stock stays on reserve duty, so its surplus may go only to another
-        // pool's intake. A refill tank only borrows a bottle.
+        // pool's intake. FeedQuota offers fuel its quota still holds, which only a machine may take. A refill tank only
+        // borrows a bottle. A demand target claims whole units, so a stack under one
+        // (what an assembler left of a component) is nothing to it; plain storage takes the stack as it is.
         public bool CanPlaceAt(int index, CategoryAcceptor target)
         {
             Quota q;
-            return (target is ReserveIntake || target is RefillStation || pool == null || !pool.Quotas.Get(KeyAt(index), out q) || q.Mode != QuotaMode.Min)
-                && target.Accepts(buffer[index].Type);
+            return (target is RefillStation || Feeds(target) || (mode != DrainMode.FeedQuota || Spare(index))
+                    && (target is ReserveIntake || pool == null || !pool.Quotas.Get(KeyAt(index), out q) || q.Mode != QuotaMode.Min))
+                && (!target.IsDemand || Roles.HasUnit(AmountAt(index), buffer[index].Type)) && target.Accepts(buffer[index].Type);
         }
 
         // Captures the item by value so Commit can move it by id. A refill tank's lift skips the source cap and pool
@@ -93,14 +124,16 @@ namespace IngameScript
             pendingAcceptor = target;
             var key = KeyAt(index);
             Quota q;
-            var capped = !(target is RefillStation) && mode == DrainMode.KeepQuota && pool != null && pool.Quotas.Get(key, out q);
+            var held = !(target is RefillStation) && pool != null && pool.Quotas.Get(key, out q);
+            fedKey = held && Feeds(target) ? key : null;
+            var capped = held && fedKey == null;
             var offer = capped
                 ? new MyInventoryItem(pendingItem.Type, pendingItem.ItemId, Roles.Amount(Roles.CapUnits(pool.Excess(key), (double)pendingItem.Amount, pendingItem.Type.GetItemInfo().UsesFractions), pendingItem))
                 : pendingItem;
             pendingAmount = target.ClaimTransferAmount(offer) ?? (capped ? offer.Amount : (MyFixedPoint?)null);
             // Decremented here so a sibling container sees the reduced excess this cycle; a short commit only
             // under-drains until the next recount.
-            if (capped) pool.TookOut(key, (double)pendingAmount.Value);
+            if (held) pool.TookOut(key, (double)pendingAmount.Value);
             // A machine consumes its input front-first and greedy top-ups merge into the front stack, so a demand
             // delivery behind one would never be processed while its in-flight cover suppresses re-requesting.
             var feed = target as MachineFeed;
@@ -114,13 +147,20 @@ namespace IngameScript
             if (pendingTarget == null) return CommitResult.ItemGone;
             // The game reports a transfer of nothing as done, and a "move" that moves nothing would be retried as
             // progress instead of trying the next target.
-            var moved = !(pendingAmount <= 0) && (pendingToFront
+            var nothing = pendingAmount <= 0;
+            var moved = !nothing && (pendingToFront
                 ? CommitToFront(dry)
                 : !dry && Inventory.TransferItemTo(pendingTarget, pendingItem, pendingAmount));
             // Undone before the failure is classified: a claim that took the target's whole deficit would make a
             // refused move read as a full target, and the "can't reach" warning would never show.
-            if (!moved) pendingAcceptor.Unclaim();
-            var result = moved ? CommitResult.Moved : ClassifyFailure();
+            if (!moved)
+            {
+                pendingAcceptor.Unclaim();
+                // Kept out of the count, fuel that never left would be pulled in again from storage and trimmed back
+                // next cycle, for as long as the machine can't be reached.
+                if (fedKey != null) pool.TookIn(fedKey, (double)pendingAmount.Value);
+            }
+            var result = moved ? CommitResult.Moved : nothing ? CommitResult.TargetFull : ClassifyFailure();
             pendingAcceptor.CompleteTransfer((double)(pendingAmount ?? pendingItem.Amount), moved);
             pendingAcceptor = null;
             return result;

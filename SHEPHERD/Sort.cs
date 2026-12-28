@@ -13,6 +13,7 @@ namespace IngameScript
         // Category.Key form; the production ledger's stock walk also reads these off the sort's snapshot.
         string KeyAt(int index);
         double AmountAt(int index);
+        long IdAt(int index);       // the stack's own, across every inventory
         // A machine that keeps its own contents drains only a FOREIGN item, never what it legitimately holds.
         bool ShouldDrain(int index);
         // Stacks may leave only for a demand target.
@@ -23,6 +24,10 @@ namespace IngameScript
         bool CanPlaceAt(int index, CategoryAcceptor target);
         void Prepare(int index, CategoryAcceptor target); // on the cheap find tick
         CommitResult Commit(bool dry);                      // the one heavy (conveyor) call, fired alone; dry skips it
+        string Name { get; }                                // diagnostics only
+        // Any conveyor path at all, whatever its sorters and tube sizes let through: a network search as heavy as a
+        // transfer.
+        bool HasPathTo(CategoryAcceptor target);
     }
 
     // Only Refused is a conveyor/sorter fault worth a warning: a stack taken between find and commit (ItemGone) or a
@@ -37,12 +42,12 @@ namespace IngameScript
         public Func<bool> Full = () => false;
     }
 
-    // A target that reported room yet whose transfer moved nothing: unreachable or sorter-filtered, which the sandbox
-    // can't tell apart.
-    public struct UnreachableRoute
+    // A target that reported room yet whose transfer moved nothing, with the first source and item it failed for.
+    public class UnreachableRoute
     {
-        public string Target;
-        public string Category;
+        public string Target, Category, Source, Item;
+        public bool HasPath;        // so a sorter's filter or a small tube stopped the item, not a missing link
+        public bool OtherSources;   // failed from more than one, so the fault is likely at the target's end
     }
 
     // The cross-tick sort pass. One lap visits every source once from a rotated start; a pass may be stopped early so a
@@ -64,12 +69,14 @@ namespace IngameScript
         bool stopped;
         int resumeIndex = -1;       // -1 = a fresh source
         bool commitPending;
+        bool pathPending;           // a refused transfer's path is still to be searched, in a step of its own
         int revisits;               // consecutive moving commits on the current stack
         int revisitCap;
         int skipTargets;            // the target search starts here, past any target whose commit failed
         int chosenRank;
-        string chosenTarget;
+        CategoryAcceptor chosenTarget;
         string chosenCategory;
+        string chosenItem;
         List<CategoryAcceptor> warmed; // dry: the targets already sent a move
 
         // A dry pass moves nothing: every routed stack sends each target not yet reached a move whose engine call is
@@ -90,7 +97,7 @@ namespace IngameScript
         }
 
         // A prepared transfer still owns its commit tick, so a stop lands only once none is pending.
-        public bool IsDone => sources == null || sourceCursor >= sources.Count || stopped && !commitPending;
+        public bool IsDone => sources == null || sourceCursor >= sources.Count || stopped && !commitPending && !pathPending;
 
         public void Stop() => stopped = true;
 
@@ -135,6 +142,15 @@ namespace IngameScript
                 revisits = 0;
                 if (committed == CommitResult.Refused) RecordUnreachable();
                 skipTargets = committed == CommitResult.ItemGone ? 0 : chosenRank + 1;
+                return StepResult.Stalled;
+            }
+
+            // Stalled again: as heavy as the transfer that failed, so it is paced like one.
+            if (pathPending)
+            {
+                pathPending = false;
+                UnreachableRoutes.Push(new UnreachableRoute { Target = chosenTarget.Name, Category = chosenCategory,
+                    Source = sources[Current].Name, Item = chosenItem, HasPath = sources[Current].HasPathTo(chosenTarget) });
                 return StepResult.Stalled;
             }
 
@@ -198,8 +214,9 @@ namespace IngameScript
 
                     revisitCap = targets.Count;                 // at most one revisit per acceptor
                     chosenRank = rank;
-                    chosenTarget = target.Name;                 // captured cheap so the commit tick stays bare
+                    chosenTarget = target;
                     chosenCategory = cat;
+                    chosenItem = src.KeyAt(i);
                     src.Prepare(i, target);
                     commitPending = true;
                     return StepResult.Found;
@@ -232,8 +249,12 @@ namespace IngameScript
         void RecordUnreachable()
         {
             foreach (var u in UnreachableRoutes)
-                if (u.Target == chosenTarget && u.Category == chosenCategory) return;
-            UnreachableRoutes.Push(new UnreachableRoute { Target = chosenTarget, Category = chosenCategory });
+                if (u.Target == chosenTarget.Name && u.Category == chosenCategory)
+                {
+                    if (u.Source != sources[Current].Name) u.OtherSources = true;
+                    return;
+                }
+            pathPending = true;
         }
 
         // Only a non-demand destination counts: an over-quota reserve's own intake routes the item yet refuses it, so

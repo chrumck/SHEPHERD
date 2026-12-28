@@ -27,6 +27,7 @@ namespace SHEPHERD.Tests
             public int Construct { get; private set; }
             public AssemblerMark Mark { get; private set; }
             public bool CanCooperate { get; private set; }
+            public bool HasSwitch { get; set; } = true;
             public bool Cooperative { get; private set; }
 
             public void SetCooperative(bool on, bool dry)
@@ -151,10 +152,29 @@ namespace SHEPHERD.Tests
         public void Check_LeavesTheSwitchOfUnmarkedAndNonCooperatingModels()
         {
             var unmarked = new Assembler("U", AssemblerMark.None, cooperative: true);
-            var kit = new Assembler("Kit", AssemblerMark.Coop, canCooperate: false);
+            var kit = new Assembler("Kit", AssemblerMark.Coop, canCooperate: false) { HasSwitch = false };
             Check(new Assembler("M", AssemblerMark.Main), unmarked, kit);
             Assert.Empty(unmarked.Writes);
             Assert.Empty(kit.Writes);
+        }
+
+        [Fact]
+        public void Check_ASpecialisedCoopTakesOrdersWithItsSwitchOn()
+        {
+            var crystalizer = new Assembler("Cr", AssemblerMark.Coop, canCooperate: false);
+            Check(new Assembler("M", AssemblerMark.Main), crystalizer);
+            Assert.True(crystalizer.IsReceiver);
+            Assert.Equal(new[] { true }, crystalizer.Writes);
+        }
+
+        [Fact]
+        public void Check_ADockedSpecialisedCoopsSwitchHoldsNothing()
+        {
+            var crystalizer = new Assembler("Cr", AssemblerMark.Coop, construct: 1, canCooperate: false);
+            var check = Check(new Assembler("M", AssemblerMark.Main), new Assembler("DM", AssemblerMark.Main, construct: 1), crystalizer);
+            Assert.Empty(check.Problems);
+            Assert.True(check.IsValid(1));
+            Assert.Empty(crystalizer.Writes);
         }
 
         [Fact]

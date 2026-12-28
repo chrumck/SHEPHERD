@@ -23,8 +23,8 @@ namespace IngameScript
             states.Begin();
             foreach (var a in craft.Actions)
             {
-                if (a.Kind == CraftActionKind.AppendAssembly) Actions.Push("crafting " + a.Item + " +" + a.Amount);
-                else if (a.Kind == CraftActionKind.AppendDisassembly) Actions.Push("disassembling " + a.Item + " " + a.Amount);
+                if (a.Kind == CraftActionKind.AppendAssembly) Actions.Push("crafting " + a.Item + " +" + craft.Items(a));
+                else if (a.Kind == CraftActionKind.AppendDisassembly) Actions.Push("disassembling " + a.Item + " " + craft.Items(a));
             }
             foreach (var r in refine.Requests) Actions.Push("refining " + r.Ore + " for " + r.Ingot);
             // A knowledge request already says learning is under way; the generic obstruction would restate it.

@@ -21,6 +21,8 @@ namespace SHEPHERD.Tests
         {
             public int Count;
             public bool Full;
+            static long lastId;
+            public readonly long Id = ++lastId;       // the game gives an arriving stack a new id; a merge keeps the old
             public Stack(int count, bool full) { Count = count; Full = full; }
         }
 
@@ -63,6 +65,7 @@ namespace SHEPHERD.Tests
             public Bin Bin => bin;
             public int Room => RoomValue;
             public bool Blocked => BlockedValue;
+            public bool HasPathTo(CategoryAcceptor target) => false;
 
             public int Refreshes, Probes;
             public void Refresh() { Refreshes++; }
@@ -70,6 +73,7 @@ namespace SHEPHERD.Tests
             public string CategoryAt(int i) => bin.Stacks[i].Full ? "F" : "E";
             public string KeyAt(int i) => "OxygenContainerObject/OxygenBottle";
             public double AmountAt(int i) => bin.Stacks[i].Count;
+            public long IdAt(int i) => bin.Stacks[i].Id;
             public bool ShouldDrain(int i) => true;
             public bool DemandOnly => false;
             public bool IsSameAs(CategoryAcceptor a) => ReferenceEquals(a, this);
@@ -99,6 +103,7 @@ namespace SHEPHERD.Tests
             public int Cap;
             public bool Gas;
             public int Refills;
+            public int Supply = int.MaxValue;         // bottles its gas still fills; a stack it can't finish stays part full
             readonly TankIntake intake;
             readonly Store contents;
 
@@ -116,7 +121,14 @@ namespace SHEPHERD.Tests
                 Refills++;
                 if (!Gas) return false;
                 var had = false;
-                for (var i = 0; i < Inv.Stacks.Count; i++) if (!Inv.Stacks[i].Full) { Inv.Stacks[i].Full = true; had = true; }
+                foreach (var s in Inv.Stacks)
+                {
+                    if (s.Full) continue;
+                    had = true;
+                    if (s.Count > Supply) { Gas = false; break; }
+                    Supply -= s.Count;
+                    s.Full = true;
+                }
                 Inv.Merge();
                 return had;
             }
@@ -163,6 +175,157 @@ namespace SHEPHERD.Tests
             }
             Assert.Fail("BottleJob did not terminate");
             return most;
+        }
+
+        static int Moves(HashSet<long> known, Tank tank, params Store[] stores) =>
+            RunToDone(new BottleJob(new List<ISortSource>(stores), new List<IBottleTank> { tank }, 0) { FullStacks = known }).Count(s => s == StepResult.Moved);
+
+        [Fact]
+        public void FullStacksAreLeftAloneOnceProven()
+        {
+            var a = new Bin(); a.Add(50, false);
+            var b = new Bin(); b.Stacks.Add(new Stack(1, false)); b.Stacks.Add(new Stack(2, true));
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            var stores = new[] { new Store(a), new Store(b) };
+
+            for (var sweep = 0; sweep < 3; sweep++) Moves(known, tank, stores);
+
+            Assert.Equal(0, Moves(known, tank, stores));
+            Assert.Equal(53, a.Count(true) + b.Count(true));
+        }
+
+        [Fact]
+        public void AStackPutInBesideKnownFullOnesIsStillFilled()
+        {
+            var bin = new Bin(); bin.Add(5, true);
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            Moves(known, tank, new Store(bin));
+            Assert.Equal(0, Moves(known, tank, new Store(bin)));
+
+            bin.Add(3, false);
+            Moves(known, tank, new Store(bin));
+
+            Assert.Equal(8, bin.Count(true));
+        }
+
+        // The lift found gas, but none was left (or the tank was switched off) by the refill, which proves nothing.
+        [Fact]
+        public void AStackIsNotFullBecauseTheTankHadNoGasLeft()
+        {
+            var bin = new Bin(); bin.Add(5, false);
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            var job = new BottleJob(new List<ISortSource> { new Store(bin) }, new List<IBottleTank> { tank }, 0) { FullStacks = known };
+            while (job.Step() != StepResult.Moved) { }
+            tank.Gas = false;
+            RunToDone(job);
+            Assert.Equal(5, bin.Count(false));
+
+            tank.Gas = true;
+            Moves(known, tank, new Store(bin));
+
+            Assert.Equal(5, bin.Count(true));
+        }
+
+        // A full stack coming back merges into another full one while a player adds an empty one on top.
+        [Fact]
+        public void AStackPutInDuringAReturnIsNotTakenForTheReturnedOne()
+        {
+            var bin = new Bin();
+            bin.Stacks.Add(new Stack(1, true));
+            bin.Stacks.Add(new Stack(1, true));
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            var job = new BottleJob(new List<ISortSource> { new Store(bin) }, new List<IBottleTank> { tank }, 0) { FullStacks = known };
+            while (job.Step() != StepResult.Refilled) { }
+            Assert.Equal(StepResult.Found, job.Step());
+            bin.Stacks.Add(new Stack(1, false));
+            RunToDone(job);
+
+            Moves(known, tank, new Store(bin));
+
+            Assert.Equal(3, bin.Count(true));
+        }
+
+        // The refill used gas and ran out partway.
+        [Fact]
+        public void AStackTheTankRanDryOnIsNotFull()
+        {
+            var bin = new Bin(); bin.Add(5, false);
+            var tank = new Tank("O2 Tank", 10, true) { Supply = 2 };
+            var known = new HashSet<long>();
+            Moves(known, tank, new Store(bin));
+            Assert.Equal(5, bin.Count(false));
+
+            tank.Gas = true;
+            tank.Supply = int.MaxValue;
+            Moves(known, tank, new Store(bin));
+
+            Assert.Equal(5, bin.Count(true));
+        }
+
+        // A lift that fails leaves the refill nothing to fill, which says nothing about the stack left behind.
+        [Fact]
+        public void AStackThatNeverReachedTheTankIsNotFull()
+        {
+            var bin = new Bin(); bin.Add(5, false);
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            var job = new BottleJob(new List<ISortSource> { new Store(bin) }, new List<IBottleTank> { tank }, 0) { FullStacks = known };
+            Assert.Equal(StepResult.Found, job.Step());
+            tank.Cap = 0;
+            RunToDone(job);
+            Assert.Equal(5, bin.Count(false));
+
+            tank.Cap = 10;
+            Moves(known, tank, new Store(bin));
+
+            Assert.Equal(5, bin.Count(true));
+        }
+
+        [Fact]
+        public void ReturnsThatFailProveNoStackFull()
+        {
+            var bin = new Bin(); bin.Stacks.Add(new Stack(1, false)); bin.Stacks.Add(new Stack(1, true));
+            var store = new Store(bin);
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            var job = new BottleJob(new List<ISortSource> { store }, new List<IBottleTank> { tank }, 0) { FullStacks = known };
+            while (job.Step() != StepResult.Refilled) { }
+            store.RoomValue = 0;
+            job.Step(); job.Step();
+            store.RoomValue = int.MaxValue;
+            RunToDone(job);
+
+            Moves(known, tank, store);
+
+            Assert.Equal(2, bin.Count(true));
+        }
+
+        [Fact]
+        public void StacksThatLeftAreForgotten()
+        {
+            var tank = new Tank("O2 Tank", 10, true);
+            var known = new HashSet<long>();
+            for (var i = 0; i < 20; i++)
+            {
+                var bin = new Bin(); bin.Add(1, true);
+                Moves(known, tank, new Store(bin));
+            }
+            Assert.InRange(known.Count, 1, 2);
+        }
+
+        // The dry sweep fills nothing, so it proves nothing.
+        [Fact]
+        public void ADrySweepProvesNothingToTheRealOnes()
+        {
+            var bin = new Bin(); bin.Add(5, false);
+            var tank = new Tank("O2 Tank", 10, true);
+            RunToDone(new BottleJob(new List<ISortSource> { new Store(bin) }, new List<IBottleTank> { tank }, 0) { Dry = true });
+            Moves(new HashSet<long>(), tank, new Store(bin));
+            Assert.Equal(5, bin.Count(true));
         }
 
         static List<IBottleTank> Gasless(int count)

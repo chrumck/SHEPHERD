@@ -69,6 +69,21 @@ namespace SHEPHERD.Tests
                 && log[log.Count - 1].Contains("reserve P full - no room for " + Plate));
         }
 
+        [Theory]
+        [InlineData(false, "no conveyor path")]
+        [InlineData(true, "sorter or small tube in the way")]
+        public void ARefusedMoveNamesItsItemSourceAndCause(bool hasPath, string cause)
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            h.StockHasPath = hasPath;
+            var status = h.AddPanel("Status [SHEPHERD]");
+            var log = h.AddPanel("Log [SHEPHERD-LOG]");
+            h.AddCargo("Box [SHEPHERD:Components]", 0, 10, true);   // a reserve's claim needs the game's item registry
+            h.AddStock("Spare", new MyInventoryItem(PlateType, 1, (MyFixedPoint)42));
+            h.TickUntil(() => status.Count > 0 && status[status.Count - 1].Contains("can't move " + Plate)
+                && log[log.Count - 1].Contains("can't move " + Plate + " from Spare on Base to Box [SHEPHERD:Components] - " + cause));
+        }
+
         [Fact]
         public void NoWarningWhileTheContainerHasRoom()
         {

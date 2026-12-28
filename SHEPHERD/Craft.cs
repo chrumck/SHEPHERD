@@ -68,6 +68,11 @@ namespace IngameScript
         public const int NoMain = 0, MainOff = 1, MainBusy = 2, NoAssembler = 3, Disassembly = 4;
         public string StalledQueueStatus;
 
+        ProductionFacts known;
+
+        // What an action's queue units come to in items.
+        public double Items(CraftAction a) => a.Amount * (known?.MadeBy(a.Item) ?? 1);
+
         public CraftPlanner()
         {
             for (var i = 0; i < Unassigned.Length; i++) Unassigned[i] = new List<string>();
@@ -81,6 +86,7 @@ namespace IngameScript
         public void Plan(ProductionLedger ledger, ProductionFacts facts, List<AssemblerSnapshot> assemblers,
             long unavailableAssembler, double nowSeconds)
         {
+            known = facts;
             Actions.Empty();
             NeedBlueprint.Empty();
             foreach (var u in Unassigned) u.Empty();
@@ -100,16 +106,20 @@ namespace IngameScript
             ledger.CollectKeys(keyScratch);
             foreach (var key in keyScratch)
             {
+                var made = facts.MadeBy(key);
                 // Below one whole unit is the deadband: queue items are integral. A queue in the opposite direction (a
                 // stale order or a user's own) holds the key, since planning against it feeds one order into the other.
                 var deficit = ledger.AssemblyDeficit(key);
                 if (deficit >= 1.0)
                 {
+                    // Ore comes from drills unless a recipe says an assembler makes it.
+                    string recipe;
+                    if (key.Starts("Ore/") && !facts.TryBlueprint(key, out recipe)) continue;
                     if (ledger.Of(key).Outgoing > 0) HeldAssembly.Push(key);
-                    else PlanAssembly(key, Math.Floor(deficit), facts, assemblers, unavailableAssembler);
+                    else PlanAssembly(key, Math.Ceiling(Math.Floor(deficit) / made), facts, assemblers, unavailableAssembler);
                     continue;
                 }
-                var surplus = ledger.DisassemblySurplus(key);
+                var surplus = ledger.DisassemblySurplus(key) / made;
                 if (surplus < 1.0) continue;
                 if (ledger.Of(key).Incoming > 0) HeldDisassembly.Push(key);
                 else PlanDisassembly(key, Math.Floor(surplus), facts, assemblers, released, unavailableAssembler);
@@ -193,7 +203,7 @@ namespace IngameScript
                 Settle(claim, held);
                 if (claim.Id == whole) claim.Units = held;
                 if (claim.Units < 1) { claims.RemoveAt(c); continue; }
-                var excess = ledger.QueuedExcess(claim.Key, st.IsDisassembling);
+                var excess = ledger.QueuedExcess(claim.Key, st.IsDisassembling) / facts.MadeBy(claim.Key);
                 // Runs before anything else is planned, so every action so far is an earlier claim's trim.
                 foreach (var a in Actions) if (a.Item == claim.Key) excess -= a.Amount;
                 var due = claim.Seen;
@@ -452,10 +462,11 @@ namespace IngameScript
         int Why(List<AssemblerSnapshot> assemblers)
         {
             var why = NoMain;
+            // Not a Coop that takes its own orders: it makes only some items, so its being on says nothing about these.
             foreach (var s in assemblers)
             {
                 var st = s.State;
-                if (!st.IsReceiver) continue;
+                if (!st.IsReceiver || st.Mark != AssemblerMark.Main) continue;
                 if (!st.IsOperational) { if (why < MainOff) why = MainOff; }
                 else if (st.IsDisassembling || st.Id == TrackedDisassembler) why = MainBusy;
                 else return NoAssembler;

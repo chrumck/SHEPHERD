@@ -27,6 +27,7 @@ namespace SHEPHERD.Tests
             public int Count => keys.Count;
             public string CategoryAt(int index) => "";
             public string KeyAt(int index) => keys[index];
+            public long IdAt(int index) => index;
             public double AmountAt(int index) => amounts[index];
             public bool ShouldDrain(int index) => true;
             public bool DemandOnly => false;
@@ -34,6 +35,8 @@ namespace SHEPHERD.Tests
             public bool CanPlaceAt(int index, CategoryAcceptor target) => false;
             public void Prepare(int index, CategoryAcceptor target) { }
             public CommitResult Commit(bool dry) => CommitResult.Refused;
+            public string Name => "";
+            public bool HasPathTo(CategoryAcceptor target) => false;
         }
 
         sealed class Assembler : IAssemblerState
@@ -45,6 +48,7 @@ namespace SHEPHERD.Tests
             public bool IsReceiver { get; set; } = true;
             public AssemblerMark Mark { get; set; } = AssemblerMark.Main;
             public bool CanCooperate => true;
+            public bool HasSwitch => true;
             public bool Cooperative { get; set; }
             public void SetCooperative(bool on, bool dry) { if (!dry) Cooperative = on; }
             public string Model => "LargeAssembler";
@@ -72,6 +76,15 @@ namespace SHEPHERD.Tests
             public double Trim(string blueprint, double amount, bool dry) => 0;
             public void SetDisassembling(bool on, bool dry) { if (!dry) IsDisassembling = on; }
             public void ClearQueue(bool dry) { }
+        }
+
+        [Fact]
+        public void AQueuedUnitCountsAsEveryItemItMakes()
+        {
+            var rig = new Rig();
+            rig.Assemblers.Add(new Assembler { Id = 1 }.Queue("CaisiriumRawCrystal", 7));
+            rig.Run(100);
+            Assert.Equal(70, rig.Ledger.Of("Ore/CaisiriumCrystals").Incoming);
         }
 
         sealed class Rig

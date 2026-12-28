@@ -14,6 +14,8 @@ namespace SHEPHERD.Tests
         const double Window = 0.1;      // a sim sample's wall time
         // Update1 ticks at a lagged sim until their wall time closes a window — fewer than a game-time window would take.
         static readonly int LaggedTicks = (int)System.Math.Floor(Window * LaggedSim / Tick) + 1;
+        // Lagged windows that surely hold the second dip and a whole slow second after it.
+        const int DipsToPark = Pacer.WaryDips + 6;
         const double Breach = Pacer.DefaultPeakMs + 0.1; // a run over the peak bar at full speed
 
         // The tests speak sim ratios; the Pacer takes the wall time the interval took.
@@ -55,7 +57,7 @@ namespace SHEPHERD.Tests
         static Pacer ParkedPacer()
         {
             var p = new Pacer();
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             Assert.True(p.SimParked);
             return p;
         }
@@ -172,7 +174,7 @@ namespace SHEPHERD.Tests
             var p = new Pacer();
             Dips(p, Pacer.WaryDips);
             Assert.Equal(1, p.Waries);
-            Dips(p, Pacer.ParkDips - Pacer.WaryDips); // escalating to the park is not a new wary engagement
+            Dips(p, DipsToPark - Pacer.WaryDips); // escalating to the park is not a new wary engagement
             Assert.Equal(1, p.Waries);
             p.ResetCounters();
             Assert.Equal(0, p.Waries);
@@ -357,14 +359,14 @@ namespace SHEPHERD.Tests
         {
             // The limiter charges nothing inside its startup allowance, so a park there only spends it.
             var p = new Pacer();
-            for (var i = 0; i < 10 * Pacer.ParkDips; i++)
+            for (var i = 0; i < 10 * DipsToPark; i++)
             {
                 p.Observe(0.0, Window, true, Window / LaggedSim, true);
                 Assert.False(p.SimParked);
                 Assert.False(p.SimWary);
             }
             Assert.True(p.AllowHeavy);
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             Assert.True(p.SimParked);
         }
 
@@ -514,19 +516,19 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
-        public void TheDipBeforeTheParkCountStaysWary()
+        public void LessThanASlowSecondStaysWary()
         {
             var p = new Pacer();
-            Dips(p, Pacer.ParkDips - 1);
+            Dips(p, Pacer.WaryDips + 3);                     // 0.7 s of lag since the second dip
             Assert.False(p.SimParked);
             Assert.True(p.SimWary);
         }
 
         [Fact]
-        public void ParkCountInsideWindowFullParks()
+        public void ASlowSecondWhileWaryFullParks()
         {
             var p = new Pacer();
-            Dips(p, Pacer.ParkDips);                         // confirmed: sustained lag, not noise
+            Dips(p, DipsToPark);                         // confirmed: sustained lag, not noise
             Assert.True(p.SimParked);
             Assert.False(p.AllowHeavy);
             Assert.Equal(Cadence.Parked, p.NextCadence(true));
@@ -605,7 +607,7 @@ namespace SHEPHERD.Tests
         public void APauseGapCannotResumeAPark()
         {
             var p = new Pacer();
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             Assert.True(p.SimParked);
             Observe(p, 0.0, Tick, true, PausedSim);       // no information either way — the park must stand
             Assert.True(p.SimParked);
@@ -616,7 +618,7 @@ namespace SHEPHERD.Tests
         static int HealthyTicksToResume(bool pauseAfterPark)
         {
             var p = new Pacer();
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             Assert.True(p.SimParked);
             if (pauseAfterPark) Observe(p, 0.0, Tick, true, PausedSim);
             var ticks = 0;
@@ -646,18 +648,22 @@ namespace SHEPHERD.Tests
             // The floor must sit far below any slowdown a server could actually be helped through, so real lag
             // several times worse than the park bar still escalates normally.
             var p = new Pacer();
-            for (var i = 0; i < Pacer.ParkDips; i++) Observe(p, 0.0, Window, true, 0.1);
+            for (var i = 0; i < DipsToPark; i++) Observe(p, 0.0, Window, true, 0.1);
             Assert.True(p.SimParked);
         }
 
         [Fact]
-        public void DipWindowSlidesSoACrawlOfSpacedDipsStillEscalates()
+        public void DipWindowSlidesSoSpacedDipsStayWaryWithoutParking()
         {
             var p = new Pacer();
             Observe(p, 0.0, Window, true, LaggedSim);
-            for (var i = 1; i < Pacer.ParkDips; i++)
-                Observe(p, 0.0, 3.0, true, LaggedSim);        // 3 s apart — each inside the window the previous refreshed
-            Assert.True(p.SimParked);                        // dips pairwise close → sustained lag
+            for (var i = 0; i < 10; i++)
+            {
+                Observe(p, 0.0, 3.0, true, HealthySim);       // each dip lands inside the window the previous refreshed
+                Observe(p, 0.0, Window, true, LaggedSim);
+                Assert.True(p.SimWary);
+                Assert.False(p.SimParked);                   // no whole second was slow
+            }
         }
 
         [Fact]
@@ -703,7 +709,7 @@ namespace SHEPHERD.Tests
             const int calm = 30;
             var p = new Pacer();
             p.ParkCalmSec = calm;
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             var healthy = 0;
             while (p.SimAvg <= Pacer.DefaultResumeSim && healthy++ < 1000) Observe(p, 0.0, 1.0, true, HealthySim);
             Assert.True(healthy < calm);                       // the average alone would have resumed here
@@ -722,7 +728,7 @@ namespace SHEPHERD.Tests
         {
             var p = new Pacer();
             p.ParkCalmSec = 0.0;
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             var observations = 0;
             while (p.SimParked && observations++ < 1000)
             {
@@ -739,7 +745,7 @@ namespace SHEPHERD.Tests
             var p = new Pacer();
             for (var n = 0; n <= Pacer.MaxParkDoublings + 1; n++)
             {
-                Dips(p, Pacer.ParkDips);
+                Dips(p, DipsToPark);
                 Assert.True(p.SimParked);
                 var hold = Pacer.DefaultParkCalmSec * (1 << System.Math.Min(n, Pacer.MaxParkDoublings));
                 Assert.Equal(hold, p.ParkHoldSec);
@@ -750,7 +756,7 @@ namespace SHEPHERD.Tests
             }
             Assert.False(p.SimParked);
             for (var i = 0; i < 60; i++) Observe(p, 0.0, 1.0, true, HealthySim);
-            Dips(p, Pacer.ParkDips);
+            Dips(p, DipsToPark);
             Assert.True(p.SimParked);
             Assert.Equal(Pacer.DefaultParkCalmSec, p.ParkHoldSec);
         }
@@ -871,7 +877,7 @@ namespace SHEPHERD.Tests
         public void OneSlowTickInsideAWindowIsNotADip()
         {
             var p = new Pacer();
-            for (var i = 0; i < Pacer.ParkDips; i++) WindowWithOneSlowTick(p, 0.035);
+            for (var i = 0; i < DipsToPark; i++) WindowWithOneSlowTick(p, 0.035);
             Assert.False(p.SimWary);
             Assert.False(p.SimParked);
             Assert.Equal(6 * Tick / (5 * Tick + 0.035), p.SimInstant, 6);
@@ -897,13 +903,48 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
-        public void SustainedLagAtUpdate1GoesWaryThenParksWithinAFewWindows()
+        public void SustainedLagAtUpdate1GoesWaryThenParksWithinAboutASecond()
         {
             var p = new Pacer();
             for (var i = 0; i < LaggedTicks * Pacer.WaryDips; i++) Observe(p, 0.0, Tick, true, LaggedSim);
             Assert.True(p.SimWary);
-            for (var i = 0; i < LaggedTicks * (Pacer.ParkDips - Pacer.WaryDips); i++) Observe(p, 0.0, Tick, true, LaggedSim);
-            Assert.True(p.SimParked);
+            var wall = 0.0;
+            while (!p.SimParked && wall < 10.0) { Observe(p, 0.0, Tick, true, LaggedSim); wall += Tick / LaggedSim; }
+            Assert.True(wall < 1.2, "parked after " + wall + " s");
+        }
+
+        // Ten minutes of a server at full speed but for bursts of short hitches, with the script waking at the rate the
+        // Pacer asks for. Returns the shares of wall time spent parked and free to fire a heavy call.
+        static void RunThroughHitches(double hitchSec, out double parkedShare, out double freeShare)
+        {
+            var p = new Pacer();
+            double wall = 0.0, lastWall = 0.0, parked = 0.0, free = 0.0;
+            var sinceRun = 0;
+            for (var tick = 1; tick <= 36000; tick++)
+            {
+                wall += Tick;
+                var inBurst = tick % 900;                        // every 15 s, four hitches 2 s apart
+                if (inBurst == 100 || inBurst == 220 || inBurst == 340 || inBurst == 460) wall += hitchSec;
+                var cadence = p.NextCadence(true);
+                if (++sinceRun < (cadence == Cadence.Working ? 1 : cadence == Cadence.Parked ? 100 : 10)) continue;
+                if (p.SimParked) parked += wall - lastWall;
+                if (p.AllowHeavy) free += wall - lastWall;
+                p.Observe(0.0, sinceRun * Tick, true, wall - lastWall, false);
+                lastWall = wall;
+                sinceRun = 0;
+            }
+            parkedShare = parked / wall;
+            freeShare = free / wall;
+        }
+
+        // A parked script wakes too rarely to see a short hitch, so hitches that could park it would end every hold on
+        // time and park it again moments after each resume. Going wary for the bursts still costs 9 s in 15.
+        [Fact]
+        public void HitchesOnAServerAtFullSpeedNeverPark()
+        {
+            double parked, free;
+            RunThroughHitches(0.15, out parked, out free);
+            Assert.True(parked == 0.0 && free > 0.35, "parked " + parked + " free " + free);
         }
 
         [Fact]
@@ -937,13 +978,13 @@ namespace SHEPHERD.Tests
             // A cold first run of tens of ms stretches the wall time of the window it lands in; at the server's
             // real sim of 1.0 that reads as deep lag, but it is our own doing and says nothing about the server.
             var p = new Pacer();
-            for (var i = 0; i < Pacer.ParkDips; i++) Observe(p, SpikeRun, Window, false, 0.4);
+            for (var i = 0; i < DipsToPark; i++) Observe(p, SpikeRun, Window, false, 0.4);
             Assert.False(p.SimWary);
             Assert.False(p.SimParked);
             Assert.Equal(1.0, p.SimInstant, 6);
             Assert.Equal(1.0, p.SimAvg, 6);
             var q = new Pacer();                                 // the same windows without our spike are dips
-            for (var i = 0; i < Pacer.ParkDips; i++) Observe(q, 0.0, Window, false, 0.4);
+            for (var i = 0; i < DipsToPark; i++) Observe(q, 0.0, Window, false, 0.4);
             Assert.True(q.SimParked);
         }
 
@@ -997,7 +1038,7 @@ namespace SHEPHERD.Tests
             p.SetBars(Pacer.DefaultPeakMs, 0.5, 0.55, Pacer.DefaultBackoffSim);
             for (var i = 0; i < 10; i++) Observe(p, 0.0, Window, true, LaggedSim); // 0.6 is above the lowered bar
             Assert.False(p.SimParked);
-            for (var i = 0; i < Pacer.ParkDips; i++) Observe(p, 0.0, Window, true, 0.3);
+            for (var i = 0; i < DipsToPark; i++) Observe(p, 0.0, Window, true, 0.3);
             Assert.True(p.SimParked);
             var ticks = 0;
             while (p.SimParked && ticks++ < 100000) Observe(p, 0.0, Tick, true, LaggedSim); // 0.6 clears the 0.55 resume bar

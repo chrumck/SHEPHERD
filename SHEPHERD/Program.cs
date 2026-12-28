@@ -31,7 +31,7 @@ namespace IngameScript
         // so a script update never resets them.
         #endregion
 
-        const string ScriptVersion = "1.0.76";
+        const string ScriptVersion = "1.0.85";
 
         // Each item examined and each source finished draws it down, so one Step() is bounded whatever the grid size.
         // Higher shortens the idle full-scan cycle but pushes on both the peak and the average bar.
@@ -71,7 +71,7 @@ namespace IngameScript
         // The limiter passes this (::-1 peak, ::-2 average) at its last offense before punishing.
         const string GracefulShutDownArg = "GracefulShutDown::";
 
-        const int LogCapacity = 30;
+        const int LogCapacity = 40;
 
         // Each panel redraws about this often, whatever the wake rate: at Update1 every cheap run drew one, ~50 writes a
         // second, and a panel write sometimes stalls its run for ms of engine time no script check can foresee.
@@ -96,14 +96,14 @@ namespace IngameScript
         // The user's section; SHEPHERD only adds the keys it lacks, so every setting is listed in Custom Data.
         const string SettingsSection = "Settings";
         // In the README's order, which AddMissing keeps when it appends missing keys. Each rule is {low, high,
-        // default}; priority is any whole number and the five switches are true/false.
+        // default}; priority is any whole number and the switches are true/false.
         static readonly string[] SettingKeys = ("utcOffsetHours,reactorFillPct,gasGenFillPct,refineryFillPct,bottleSweepMinutes,"
-            + "sortPassSeconds,priority,factionShare,dockedProduction,dockedFuel,autoUnloadShip,feedCoMgToD2Processor,peakMs,parkSim,"
-            + "resumeSim,parkCalmSeconds,backoffSim,spikeMs,spikeWindowSeconds,startupSeconds,statusWrapChars").Split(',');
+            + "sortPassSeconds,priority,factionShare,dockedProduction,dockedFuel,autoUnloadShip,feedCoMgToD2Processor,feedConsumersFromReserve,peakMs,"
+            + "parkSim,resumeSim,parkCalmSeconds,backoffSim,spikeMs,spikeWindowSeconds,startupSeconds,statusWrapChars").Split(',');
         // The three fills sit at their FeedKind's value, so a fed kind indexes its own.
         const int UtcOffset = 0, ReactorFill = 1, GasGenFill = 2, RefineryFill = 3, BottleSweep = 4, SortPass = 5, Priority = 6,
-            FactionShare = 7, DockedProduction = 8, DockedFuel = 9, AutoUnload = 10, FeedCoMgToD2 = 11, PeakMs = 12, ParkSim = 13,
-            ResumeSim = 14, ParkCalm = 15, BackoffSim = 16, SpikeMs = 17, SpikeWindow = 18, Startup = 19, StatusWrap = 20;
+            FactionShare = 7, DockedProduction = 8, DockedFuel = 9, AutoUnload = 10, FeedCoMgToD2 = 11, FeedFromReserve = 12, PeakMs = 13,
+            ParkSim = 14, ResumeSim = 15, ParkCalm = 16, BackoffSim = 17, SpikeMs = 18, SpikeWindow = 19, Startup = 20, StatusWrap = 21;
         readonly double[] SettingRules =
         {
             -14, 14, 0,
@@ -112,6 +112,7 @@ namespace IngameScript
             0, 100, 30,
             0, 1e6, 3,
             0, 1e6, 60,
+            0, 0, 0,
             0, 0, 0,
             0, 0, 0,
             0, 0, 0,
@@ -178,6 +179,7 @@ namespace IngameScript
         readonly IMyBroadcastListener leadListener;
         string leader;                   // the live peer this PB stands by for; null while it does the work
         bool warmedUp;             // the dry cycle has run
+        bool dryEnd;            // it ended in this cycle
         bool dryFlush;          // the dry cycle's config save is due
         int dryRuns;            // dry cycles queued since compile
         readonly CraftJob dryCraft = new CraftJob { Dry = true };
@@ -195,6 +197,7 @@ namespace IngameScript
         readonly PhaseJob classifyJob;
         readonly PhaseJob buildJob;
         List<IBottleTank> bottleTanks;
+        readonly HashSet<long> fullBottles = new HashSet<long>();
         double secsSinceBottleSweep = 1e9;   // past any interval: users expect bottles filled right on startup
         bool activelyWorking;      // true while a sweep is moving items — the health word; a clean pass clears it
         bool backlog;              // moves are queueing faster than a trickle — the only thing that earns Update1
@@ -402,13 +405,7 @@ namespace IngameScript
             // unrun: one way a peer's heartbeats go missing after a server restart.
             secsSinceBottleSweep += dt;
             var gap = dt > RunGapLogSeconds && gameSeconds > 0.0;
-            if (gap)
-            {
-                Log("no run for " + dt.ToString("0.0") + " s (wall " + wall.ToString("0.0") + " s)");
-                // A login resumes a frozen grid with its sweep long overdue, and the minute after it stretches engine
-                // calls: one bottle transfer there ran 20 ms. The sweep waits a full interval instead.
-                secsSinceBottleSweep = 0.0;
-            }
+            if (gap) Log("no run for " + dt.ToString("0.0") + " s (wall " + wall.ToString("0.0") + " s)");
             prevKind = lastTickKind;                // the run whose ms may arm a back-off in Observe below
             prevJob = lastJob;
             prevPanel = lastPanel;
@@ -613,10 +610,9 @@ namespace IngameScript
                     }
 
                     var sort = driver.LastCompleted as SortJob;
-                    var dryEnd = sort != null && sort.Dry;
-                    if (dryEnd)
+                    if (sort != null && sort.Dry)
                     {
-                        warmedUp = true;
+                        dryEnd = warmedUp = true;
                         Log("warmed up +" + (DateTime.UtcNow - startedAt).TotalSeconds.ToString("0") + "s");
                     }
                     if (sort != null) FinishSort(sort);
@@ -627,8 +623,11 @@ namespace IngameScript
                         foreach (var name in bottles.StrandedTanks)
                             bottleStates.Push("bottles stuck in " + name + " - storage full/unreachable");
                         bottleStates.Commit();
-                        bottleTanks = null;
-                        if (!bottles.Dry) secsSinceBottleSweep = 0.0;
+                        if (!bottles.Dry)
+                        {
+                            bottleTanks = null;
+                            secsSinceBottleSweep = 0.0;
+                        }
                     }
                     // A completion handler that enqueues a follow-up (bottles) keeps the cycle open. A finished cycle
                     // keeps the fast cadence only for a backlog, as more may be waiting: a pass its cap cut short of a
@@ -640,7 +639,7 @@ namespace IngameScript
                         cycleCount++;
                         activelyWorking = movesThisCycle > 0 || learnMode || dryEnd;
                         backlog = (settings[SortPass] > 0.0 ? passCapped : fastMoves) || learnMode || dryEnd;
-                        passCapped = fastMoves = false;
+                        passCapped = fastMoves = dryEnd = false;
                     }
                 }
                 // A method compiles on its first call, so a start's first steps are slow; several share a run for fewer
@@ -1180,7 +1179,8 @@ namespace IngameScript
                 unreachableStates.Begin();
                 foreach (var cat in lapNoRoute) noRouteStates.Push("no route for " + cat + " - add [SHEPHERD:" + cat + "]");
                 foreach (var u in lapUnreachable)
-                    unreachableStates.Push("can't reach " + u.Target + " for " + u.Category + " - check conveyor/sorter");
+                    unreachableStates.Push("can't move " + u.Item + " from " + u.Source + (u.OtherSources ? " and others" : "") + " to " + u.Target
+                        + (u.HasPath ? " - sorter or small tube in the way" : " - no conveyor path"));
                 foreach (var pool in reservePools.Values)
                     foreach (var key in pool.NoRoom)
                         if (!pool.Room.Contains(key)) unreachableStates.Push("reserve " + ReservePool.Label(pool.Name) + " full - no room for " + key);
@@ -1193,8 +1193,11 @@ namespace IngameScript
                     scope.Unloading.Empty();
                 }
             }
-            if (job.Dry || bottleTanks == null || bottleTanks.Count == 0) return;
-            driver.Enqueue(new BottleJob(sortSources, bottleTanks, ExamineBudget) { Full = full });
+            // The first real sweep follows the dry pass at once: the game spends ~20 ms on the first bottle moved after a
+            // server start, whenever that comes, and only a start's first minute is free of the limiter. A sweep books no
+            // claims, so the counts the dry pass left off don't matter to it.
+            if (leader != null || bottleTanks == null || bottleTanks.Count == 0) return;
+            driver.Enqueue(new BottleJob(sortSources, bottleTanks, ExamineBudget) { Full = full, FullStacks = fullBottles });
             activelyWorking = true;
             Log("refilling bottles (" + bottleTanks.Count + " tank" + (bottleTanks.Count == 1 ? "" : "s") + ")");
         }
@@ -1332,6 +1335,13 @@ namespace IngameScript
             var store = ParseConfig(cd, "bad Custom Data: ");
             if (store == null) return "config parse failed";
 
+            var factCount = 0;
+            foreach (var pair in store.ReadSection(RecipesSection))
+            {
+                if (productionFacts.LoadRecipe(pair.Key, pair.Value)) factCount++;
+                else LogBad("recipe", pair);
+            }
+
             var sections = new List<string>();
             store.SectionNames(sections);
             var quotaCount = 0;
@@ -1357,11 +1367,12 @@ namespace IngameScript
                         var key = Category.ShortTypeId(pair.Key);
                         pool.SetQuota(key, q);
                         quotaCount++;
-                        // A is inert on ore (SHEPHERD can't produce ore) and on an ingot Limit quota (ingots are
+                        // A is inert on ore no recipe makes (which is why the recipes load first) and on an ingot Limit quota (ingots are
                         // never disassembled). The quota still loads — its move semantics stay valid.
                         if (q.AutomaticProduction)
                         {
-                            if (key.Starts("Ore/"))
+                            string recipe;
+                            if (key.Starts("Ore/") && !productionFacts.TryBlueprint(key, out recipe))
                                 quotaStates.Push("A inert on " + key + " - can't produce ore");
                             else if (q.Mode == QuotaMode.Limit && key.Starts("Ingot/"))
                                 quotaStates.Push("A inert on " + key + "L - ingots never disassemble");
@@ -1417,12 +1428,6 @@ namespace IngameScript
             }
             persistedDisassembler = craftPlanner.TrackedDisassembler;
 
-            var factCount = 0;
-            foreach (var pair in store.ReadSection(RecipesSection))
-            {
-                if (productionFacts.LoadRecipe(pair.Key, pair.Value)) factCount++;
-                else LogBad("recipe", pair);
-            }
             foreach (var pair in store.ReadSection(YieldsSection))
             {
                 if (productionFacts.LoadYield(pair.Key, pair.Value)) factCount++;
@@ -1442,7 +1447,7 @@ namespace IngameScript
                  // Said outright, since a setting that didn't take shows only as behaviour that didn't change.
                  + ", " + quotaCount + " quotas, " + overrideCount + " overrides, " + factCount + " facts\npriority " + settings[Priority] + (On(FactionShare) ? ", factionShare" : "") + (On(DockedProduction) ? ", dockedProduction" : "")
                  + (On(DockedFuel) ? ", dockedFuel" : "") + (On(AutoUnload) ? ", autoUnloadShip" : "")
-                 + (On(FeedCoMgToD2) ? ", feedCoMgToD2Processor" : "")
+                 + (On(FeedCoMgToD2) ? ", feedCoMgToD2Processor" : "") + (On(FeedFromReserve) ? ", feedConsumersFromReserve" : "")
                  + "\npeakMs " + settings[PeakMs] + ", parkSim " + settings[ParkSim] + ", resumeSim " + settings[ResumeSim]
                  + ", parkCalmSeconds " + settings[ParkCalm] + ", backoffSim " + settings[BackoffSim]
                  + "\nspikeMs " + settings[SpikeMs] + ", spikeWindowSeconds " + settings[SpikeWindow] + ", startupSeconds " + settings[Startup]
@@ -1454,7 +1459,7 @@ namespace IngameScript
         void LogBad(string what, KeyValuePair<string, string> pair, string section = null) =>
             Log("bad " + what + " '" + pair.Key + "=" + pair.Value + "'" + (section != null ? " in [" + section + "]" : ""));
 
-        bool IsSwitch(int setting) => setting > Priority && setting <= FeedCoMgToD2;
+        bool IsSwitch(int setting) => setting > Priority && setting <= FeedFromReserve;
 
         bool On(int setting) => settings[setting] != 0;
 
@@ -1764,8 +1769,11 @@ namespace IngameScript
                 mode = yieldSample.Drains ? DrainMode.All : DrainMode.KeepAll;
             // A docked ship's fuel is topped up, never taken: what it holds leaves with it.
             if (mb.Docked && mb.Role == Role.Consumer) mode = DrainMode.KeepAll;
-            if (pool != null) mode = pool.QuotaCount > 0 ? DrainMode.KeepQuota : DrainMode.KeepAll;
-            AddSource(mb.Input, mode, mode == DrainMode.KeepQuota ? pool : null, LedgerKindFor(mb, kind), pool);
+            // A docked ship's loadout leaves with it, so only home stock feeds. Nor does a machine tagged as a reserve: it
+            // could be its own hungriest target.
+            if (pool != null) mode = pool.QuotaCount == 0 ? DrainMode.KeepAll
+                : On(FeedFromReserve) && !mb.Docked && mb.Role < Role.Consumer ? DrainMode.FeedQuota : DrainMode.KeepQuota;
+            AddSource(mb.Input, mode, mode == DrainMode.KeepAll ? null : pool, LedgerKindFor(mb, kind), pool);
             if (mb.Output != null)
             {
                 var id = mb.Block.EntityId;
@@ -1784,13 +1792,13 @@ namespace IngameScript
         }
 
         // A fed home machine loses its conveyor push/pull so the game stops topping it past our target; a docked one
-        // keeps the pilot's setting, which would leave with the ship. A 0% kind keeps its conveyor.
+        // keeps the pilot's setting, which would leave with the ship. At 0% a machine keeps its conveyor.
         void AddFeed(ManagedBlock mb, FeedKind kind)
         {
             if (kind == FeedKind.None) return;
             var category = Roles.FeedCategoryFor(kind);
             if (category == null) return;
-            var pct = settings[(int)kind];
+            var pct = Math.Min(mb.Fill ?? settings[(int)kind], 100);
             if (pct <= 0.0) return;
             // Yield learning keeps its refinery's feed even when it is off: the sample reports the stop itself.
             var learning = yieldSample.Active && yieldSample.RefineryId == mb.Block.EntityId;
@@ -1802,7 +1810,9 @@ namespace IngameScript
             // the evidence floor forever, since machine inputs are ledger-protected.
             var feed = new MachineFeed(mb.Input, mb.Block.EntityId, mb.Block.CustomName, category, target,
                 kind == FeedKind.Refinery ? openRefineryTakes : null, learning ? null : levelFills[(int)kind],
-                kind == FeedKind.Refinery && Roles.MakesDeuterium(mb.Block), On(FeedCoMgToD2));
+                kind == FeedKind.Refinery && Roles.MakesDeuterium(mb.Block), On(FeedCoMgToD2))
+                // Refineries run greedily, so they would empty an ore reserve.
+                { TakesReserve = kind != FeedKind.Refinery };
             if (learning) yieldSample.Bind(feed);
             acceptors.Push(feed);
             if (kind == FeedKind.Refinery) refineryFeeds.Push(feed);

@@ -165,6 +165,53 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
+        public void CrystalsAreMadeFromTheRawCompoundTenAUnit()
+        {
+            var facts = new ProductionFacts();
+            string bp;
+            Assert.True(facts.TryBlueprint("Ore/CaisiriumCrystals", out bp));
+            Assert.Equal("CaisiriumRawCrystal", bp);
+            Assert.Equal("Ore/CaisiriumCrystals", facts.ItemOf(bp));
+            Assert.Equal(10, facts.MadeBy("Ore/CaisiriumCrystals"));
+            Assert.Equal(1, facts.MadeBy("Component/SteelPlate"));
+            var entries = new List<KeyValuePair<string, string>>();
+            facts.RecipeEntries(entries);
+            Assert.Empty(entries);
+        }
+
+        [Fact]
+        public void ARecipeLineCarriesItsCountAndReplacesABakedOne()
+        {
+            var facts = new ProductionFacts();
+            Assert.True(facts.LoadRecipe("Ore/CaisiriumCrystals", "CaisiriumSyntheticCrystal:12"));
+            string bp;
+            facts.TryBlueprint("Ore/CaisiriumCrystals", out bp);
+            Assert.Equal("CaisiriumSyntheticCrystal", bp);
+            Assert.Equal(12, facts.MadeBy("Ore/CaisiriumCrystals"));
+            var entries = new List<KeyValuePair<string, string>>();
+            facts.RecipeEntries(entries);
+            Assert.Equal("CaisiriumSyntheticCrystal:12", Assert.Single(entries).Value);
+            facts.ClearLearned();
+            Assert.Equal(10, facts.MadeBy("Ore/CaisiriumCrystals"));
+        }
+
+        [Theory]
+        [InlineData(":10")]
+        [InlineData("X:")]
+        [InlineData("X:0")]
+        [InlineData("X:-2")]
+        [InlineData("X:NaN")]
+        [InlineData("X:nope")]
+        [InlineData("X:1:2")]
+        public void AMalformedRecipeCountIsRejected(string value)
+        {
+            var facts = new ProductionFacts();
+            Assert.False(facts.LoadRecipe("Component/ModAlloy", value));
+            string bp;
+            Assert.False(facts.TryBlueprint("Component/ModAlloy", out bp));
+        }
+
+        [Fact]
         public void LearnYieldStoresAndSetsDirty()
         {
             var facts = new ProductionFacts();

@@ -8,6 +8,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.ModAPI.Ingame;
 using VRage.Game.GUI.TextPanel;
+using VRage.ObjectBuilders;
 using VRageMath;
 
 namespace SHEPHERD.Tests
@@ -154,6 +155,35 @@ namespace SHEPHERD.Tests
             return frames;
         }
 
+        // A working assembler that can make only `blueprints`; what the script queues on it is recorded, never built.
+        public List<string> AddAssembler(string name, string model, params string[] blueprints)
+        {
+            ItemDefinitions.RegisterBlueprintType();
+            var queued = new List<string>();
+            var assembler = new Mock<IMyAssembler>();
+            Place(assembler, name, null);
+            assembler.SetupGet(a => a.BlockDefinition).Returns(new SerializableDefinitionId(default(MyObjectBuilderType), model));
+            assembler.SetupProperty(a => a.CooperativeMode, false);
+            assembler.SetupProperty(a => a.Mode, MyAssemblerMode.Assembly);
+            assembler.SetupGet(a => a.Enabled).Returns(true);
+            assembler.SetupGet(a => a.IsFunctional).Returns(true);
+            assembler.SetupGet(a => a.IsWorking).Returns(true);
+            assembler.Setup(a => a.CanUseBlueprint(It.IsAny<MyDefinitionId>()))
+                .Returns<MyDefinitionId>(id => Array.IndexOf(blueprints, id.SubtypeName) >= 0);
+            assembler.Setup(a => a.GetQueue(It.IsAny<List<MyProductionItem>>()));
+            assembler.Setup(a => a.InsertQueueItem(It.IsAny<int>(), It.IsAny<MyDefinitionId>(), It.IsAny<double>()))
+                .Callback<int, MyDefinitionId, double>((at, id, amount) => queued.Add(id.SubtypeName + " " + amount));
+            assembler.SetupGet(a => a.HasInventory).Returns(true);
+            assembler.SetupGet(a => a.InventoryCount).Returns(2);
+            assembler.Setup(a => a.GetInventory(It.IsAny<int>())).Returns(new Mock<IMyInventory>().Object);
+            assemblers[name] = assembler.Object;
+            Add(assembler.Object);
+            return queued;
+        }
+
+        readonly Dictionary<string, IMyAssembler> assemblers = new Dictionary<string, IMyAssembler>();
+        public bool IsCooperative(string assemblerName) => assemblers[assemblerName].CooperativeMode;
+
         // A block with `count` screens and no inventory, like a button panel; frames[i] collects screen i's texts.
         public List<string>[] AddScreens(string name, int count)
         {
@@ -206,6 +236,9 @@ namespace SHEPHERD.Tests
             Add(cargo.Object);
         }
 
+        // What the conveyor search answers for a stock whose items never move.
+        public bool StockHasPath;
+
         // An untagged cargo container holding `items`, which nothing ever moves out.
         public void AddStock(string name, params MyInventoryItem[] items)
         {
@@ -217,7 +250,9 @@ namespace SHEPHERD.Tests
                 .Callback(() => EngineWrites++).Returns(false);
             inventory.Setup(i => i.TransferItemTo(It.IsAny<IMyInventory>(), It.IsAny<int>(), It.IsAny<int?>(), It.IsAny<bool?>(), It.IsAny<MyFixedPoint?>()))
                 .Callback(() => EngineWrites++).Returns(false);
+            inventory.Setup(i => i.IsConnectedTo(It.IsAny<IMyInventory>())).Returns(() => StockHasPath);
             var cargo = new Mock<IMyCargoContainer>();
+            inventory.SetupGet(i => i.Owner).Returns(cargo.Object);
             Place(cargo, name, null);
             cargo.SetupGet(c => c.HasInventory).Returns(true);
             cargo.SetupGet(c => c.InventoryCount).Returns(1);
@@ -247,6 +282,107 @@ namespace SHEPHERD.Tests
             return held;
         }
 
+        // What the inventories of the two methods below hold, by volume; every item is 1 L, as ItemDefinitions registers.
+        readonly Dictionary<IMyInventory, double> volumes = new Dictionary<IMyInventory, double>();
+        public double VolumeOf(IMyInventory inventory) => volumes[inventory];
+
+        // A cargo container holding one stack that really moves: capped amounts leave the rest behind. It takes nothing
+        // in. Unreachable, every transfer out of it is tried and refused.
+        public IMyInventory AddStack(string name, MyItemType type, double amount, IMyCubeGrid grid = null, bool reachable = true)
+        {
+            var cargo = new Mock<IMyCargoContainer>();
+            Place(cargo, name, grid);
+            var inventory = InventoryOf(cargo, 1000, null);
+            volumes[inventory.Object] = amount / 1000;
+            inventory.Setup(i => i.GetItems(It.IsAny<List<MyInventoryItem>>(), It.IsAny<Func<MyInventoryItem, bool>>()))
+                .Callback<List<MyInventoryItem>, Func<MyInventoryItem, bool>>((list, keep) =>
+                {
+                    if (volumes[inventory.Object] > 1e-9) list.Add(new MyInventoryItem(type, 1, (MyFixedPoint)(volumes[inventory.Object] * 1000)));
+                });
+            inventory.Setup(i => i.TransferItemTo(It.IsAny<IMyInventory>(), It.IsAny<MyInventoryItem>(), It.IsAny<MyFixedPoint?>()))
+                .Returns<IMyInventory, MyInventoryItem, MyFixedPoint?>((dst, item, asked) =>
+                {
+                    EngineWrites++;
+                    if (!reachable) return false;
+                    var volume = (double)(asked ?? item.Amount) / 1000;
+                    volumes[inventory.Object] -= volume;
+                    volumes[dst] += volume;
+                    return true;
+                });
+            Add(cargo.Object);
+            return inventory.Object;
+        }
+
+        // A working block with an empty 1 m3 input that takes only `fuel` (null = anything): a machine to feed, or a
+        // container to store in.
+        public IMyInventory AddTaker<T>(string name, MyItemType? fuel, IMyCubeGrid grid = null) where T : class, IMyTerminalBlock
+        {
+            var block = new Mock<T>();
+            Place(block, name, grid);
+            block.SetupGet(b => b.BlockDefinition).Returns(new SerializableDefinitionId(default(MyObjectBuilderType), "Taker"));
+            block.As<IMyFunctionalBlock>().SetupGet(b => b.Enabled).Returns(true);
+            var inventory = InventoryOf(block, 1, fuel ?? default(MyItemType), fuel == null);
+            volumes[inventory.Object] = 0;
+            Add(block.Object);
+            return inventory.Object;
+        }
+
+        Mock<IMyInventory> InventoryOf<T>(Mock<T> block, double max, MyItemType? takes, bool takesAll = false) where T : class, IMyTerminalBlock
+        {
+            var inventory = new Mock<IMyInventory>();
+            inventory.SetupGet(i => i.Owner).Returns(block.Object);
+            inventory.SetupGet(i => i.MaxVolume).Returns((MyFixedPoint)max);
+            inventory.SetupGet(i => i.CurrentVolume).Returns(() => (MyFixedPoint)volumes[inventory.Object]);
+            inventory.Setup(i => i.CanItemsBeAdded(It.IsAny<MyFixedPoint>(), It.IsAny<MyItemType>()))
+                .Returns<MyFixedPoint, MyItemType>((amount, type) => (takesAll || takes == type) && volumes[inventory.Object] < max);
+            block.SetupGet(b => b.HasInventory).Returns(true);
+            block.SetupGet(b => b.InventoryCount).Returns(1);
+            block.Setup(b => b.GetInventory(0)).Returns(inventory.Object);
+            block.Setup(b => b.GetInventory()).Returns(inventory.Object);
+            return inventory;
+        }
+
+        // Two containers' worth of behaviour the bottle sweep needs: stacks that move whole, both ways, between a cargo
+        // container and a tank whose refills use no gas. An arriving stack gets a new id, as in the game.
+        public void AddBottleRoundTrip(params MyInventoryItem[] items)
+        {
+            var contents = new Dictionary<IMyInventory, List<MyInventoryItem>>();
+            uint arrived = 1000;
+            Func<IMyTerminalBlock, List<MyInventoryItem>, IMyInventory> inventoryOf = (block, held) =>
+            {
+                var inventory = new Mock<IMyInventory>();
+                inventory.SetupGet(i => i.MaxVolume).Returns((MyFixedPoint)10);
+                inventory.SetupGet(i => i.Owner).Returns(block);
+                inventory.Setup(i => i.CanItemsBeAdded(It.IsAny<MyFixedPoint>(), It.IsAny<MyItemType>())).Returns(true);
+                inventory.Setup(i => i.GetItems(It.IsAny<List<MyInventoryItem>>(), It.IsAny<Func<MyInventoryItem, bool>>()))
+                    .Callback<List<MyInventoryItem>, Func<MyInventoryItem, bool>>((list, keep) => list.AddRange(held));
+                inventory.Setup(i => i.TransferItemTo(It.IsAny<IMyInventory>(), It.IsAny<MyInventoryItem>(), It.IsAny<MyFixedPoint?>()))
+                    .Returns<IMyInventory, MyInventoryItem, MyFixedPoint?>((dst, item, amount) =>
+                    {
+                        EngineWrites++;
+                        if (held.RemoveAll(s => s.ItemId == item.ItemId) == 0) return false;
+                        contents[dst].Add(new MyInventoryItem(item.Type, ++arrived, item.Amount));
+                        return true;
+                    });
+                contents[inventory.Object] = held;
+                return inventory.Object;
+            };
+            var cargo = new Mock<IMyCargoContainer>();
+            Place(cargo, "Bottles", null);
+            cargo.SetupGet(c => c.HasInventory).Returns(true);
+            cargo.SetupGet(c => c.InventoryCount).Returns(1);
+            var stored = inventoryOf(cargo.Object, new List<MyInventoryItem>(items));
+            cargo.Setup(c => c.GetInventory(It.IsAny<int>())).Returns(stored);
+            cargo.Setup(c => c.GetInventory()).Returns(stored);
+            Add(cargo.Object);
+            var tank = Mock.Get(AddTank("Tank", true));
+            var inTank = inventoryOf(tank.Object, new List<MyInventoryItem>());
+            tank.Setup(t => t.GetInventory(It.IsAny<int>())).Returns(inTank);
+            tank.Setup(t => t.GetInventory()).Returns(inTank);
+        }
+
+        public bool TanksWork = true;
+
         // A gas tank: a bottle refill station, empty unless it holds gas and takes bottles.
         public IMyGasTank AddTank(string name, bool gas = false)
         {
@@ -254,6 +390,7 @@ namespace SHEPHERD.Tests
             inventory.Setup(i => i.CanItemsBeAdded(It.IsAny<MyFixedPoint>(), It.IsAny<MyItemType>())).Returns(gas);
             var tank = new Mock<IMyGasTank>();
             Place(tank, name, null);
+            tank.SetupGet(t => t.IsWorking).Returns(() => TanksWork);
             tank.SetupProperty(t => t.AutoRefillBottles, true);
             tank.SetupGet(t => t.FilledRatio).Returns(gas ? 1.0 : 0.0);
             tank.SetupGet(t => t.HasInventory).Returns(true);

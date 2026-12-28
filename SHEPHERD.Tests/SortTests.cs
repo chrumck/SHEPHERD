@@ -45,12 +45,15 @@ namespace SHEPHERD.Tests
 
             public Source(params string[] stacks) { if (stacks != null) Stacks.AddRange(stacks); }
 
+            public string Name => "";
+            public bool HasPathTo(CategoryAcceptor target) => false;
             public void Refresh() { Refreshes++; }
             public int Count => Stacks.Count;
             public string CategoryAt(int index) => Stacks[index];
             // Item keys for stacks whose key differs from their category string (an overridden item); a stack
             // not listed uses its category string as its key.
             public readonly Dictionary<string, string> Keys = new Dictionary<string, string>();
+            public long IdAt(int index) => index;
             public string KeyAt(int index) { string key; return Keys.TryGetValue(Stacks[index], out key) ? key : Stacks[index]; }
             public double AmountAt(int index) => 1;
             public bool ShouldDrain(int index) => !Keep.Contains(Stacks[index]);
@@ -106,12 +109,18 @@ namespace SHEPHERD.Tests
             int pendingIndex = -1;
             Cap pendingTarget;
 
+            public string Name { get; set; } = "Box";
+            public bool HasPath;
+            public int PathSearches;
+            public bool HasPathTo(CategoryAcceptor target) { PathSearches++; return HasPath; }
+
             public QtySource Add(string category, int quantity) { cats.Add(category); qtys.Add(quantity); return this; }
 
             public void Refresh() { }
             public int Count => cats.Count;
             public string CategoryAt(int index) => cats[index];
             public string KeyAt(int index) => cats[index];
+            public long IdAt(int index) => index;
             public double AmountAt(int index) => qtys[index];
             public bool DemandOnly => false;
             public bool ShouldDrain(int index) => true;
@@ -204,10 +213,14 @@ namespace SHEPHERD.Tests
 
             public Producing(string cat) { category = cat; stacks.Add(cat); }
 
+            public string Name => "";
+            public bool HasPathTo(CategoryAcceptor target) => false;
+
             public void Refresh() { if (stacks.Count == 0) stacks.Add(category); }
             public int Count => stacks.Count;
             public string CategoryAt(int index) => stacks[index];
             public string KeyAt(int index) => stacks[index];
+            public long IdAt(int index) => index;
             public double AmountAt(int index) => 1;
             public bool DemandOnly => false;
             public bool ShouldDrain(int index) => true;
@@ -794,7 +807,7 @@ namespace SHEPHERD.Tests
             var src = new QtySource().Add(Categories.Ores, 5).Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(unreachable), 0);
 
-            Assert.Equal(2, StalledCount(job));                 // both stacks stall, nothing placed
+            Assert.Equal(3, StalledCount(job));                 // both stacks, and one path search; nothing placed
             Assert.Equal(new[] { 1, 0 }, src.PreparedIndices);  // each stack tried once, in reverse-walk order
             Assert.Empty(src.MovedQty);
         }
@@ -812,6 +825,7 @@ namespace SHEPHERD.Tests
 
             Assert.Equal(StepResult.Found, job.Step());   // find: picks the dead box (top priority)
             Assert.Equal(StepResult.Stalled, job.Step()); // commit fails → stall
+            Assert.Equal(StepResult.Stalled, job.Step()); // the search for why
             Assert.Equal(StepResult.Found, job.Step());   // retry the SAME stack, spilled past the dead box
             Assert.Equal(StepResult.Moved, job.Step());   // commit into the good box
             while (job.Step() != StepResult.Done) { }
@@ -824,15 +838,54 @@ namespace SHEPHERD.Tests
         public void RecordsUnreachableTargetsDedupedByTargetAndCategory()
         {
             // §11 diagnostic: a dead container that reports room but never accepts a transfer is recorded once
-            // (deduped, though two ore stacks both hit it), carrying its name + category for Program's log line.
+            // (deduped, though two ore stacks both hit it), with what Program's message names.
             var dead = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
-            var src = new QtySource().Add(Categories.Ores, 5).Add(Categories.Ores, 5);
+            var src = new QtySource { Name = "Drill" }.Add(Categories.Ores, 5).Add(Categories.Ores, 5);
             var job = new SortJob(Sources(src), Route(dead), 0);
 
             DriveToDone(job);
+            var route = Assert.Single(job.UnreachableRoutes);
+            Assert.Equal("DeadBox", route.Target);
+            Assert.Equal(Categories.Ores, route.Category);
+            Assert.Equal("Drill", route.Source);
+            Assert.Equal(Categories.Ores, route.Item);
+            Assert.False(route.HasPath);
+            Assert.False(route.OtherSources);                // two stacks, one source
+            Assert.Equal(1, src.PathSearches);
+        }
+
+        [Fact]
+        public void AnUnreachableRouteTellsABlockedPathAndMoreThanOneSource()
+        {
+            var dead = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
+            var first = new QtySource { Name = "A", HasPath = true }.Add(Categories.Ores, 5);
+            var second = new QtySource { Name = "B" }.Add(Categories.Ores, 5);
+            var job = new SortJob(Sources(first, second), Route(dead), 0);
+
+            DriveToDone(job);
+            var route = Assert.Single(job.UnreachableRoutes);
+            Assert.Equal("A", route.Source);
+            Assert.True(route.HasPath);
+            Assert.True(route.OtherSources);
+            Assert.Equal(0, second.PathSearches);            // one search per route, whatever the number of sources
+        }
+
+        [Fact]
+        public void ThePathSearchTakesAStepOfItsOwnEvenWhenStopped()
+        {
+            var dead = new Cap(1000, false, Categories.Ores) { Reachable = false, Label = "DeadBox" };
+            var src = new QtySource().Add(Categories.Ores, 5);
+            var job = new SortJob(Sources(src), Route(dead), 0);
+
+            Assert.Equal(StepResult.Found, job.Step());
+            job.Stop();
+            Assert.Equal(StepResult.Stalled, job.Step());    // the failed transfer
+            Assert.Equal(0, src.PathSearches);
+            Assert.False(job.IsDone);
+            Assert.Equal(StepResult.Stalled, job.Step());    // the search, paced like a transfer
+            Assert.Equal(1, src.PathSearches);
+            Assert.True(job.IsDone);
             Assert.Single(job.UnreachableRoutes);
-            Assert.Equal("DeadBox", job.UnreachableRoutes[0].Target);
-            Assert.Equal(Categories.Ores, job.UnreachableRoutes[0].Category);
         }
 
         [Fact]

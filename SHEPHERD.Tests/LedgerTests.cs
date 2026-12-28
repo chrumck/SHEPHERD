@@ -104,10 +104,9 @@ namespace SHEPHERD.Tests
         }
 
         [Fact]
-        public void OreNeverGetsAction()
+        public void OreIsNeverRefinedNorDisassembled()
         {
             var ledger = Build(Stone, "100A", 30);
-            Assert.Equal(0, ledger.AssemblyDeficit(Stone));
             Assert.Equal(0, ledger.RefineDeficit(Stone));
             ledger = Build(Stone, "100A", 500);
             Assert.Equal(0, ledger.DisassemblySurplus(Stone));

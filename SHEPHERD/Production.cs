@@ -41,6 +41,7 @@ namespace IngameScript
         readonly Dictionary<string, string> blueprintOf = new Dictionary<string, string>();
         readonly Dictionary<string, string> itemOf = new Dictionary<string, string>();
         readonly Dictionary<string, List<OreYield>> yields = new Dictionary<string, List<OreYield>>();
+        readonly Dictionary<string, double> madePerUnit = new Dictionary<string, double>();
         readonly Dictionary<string, string> learnedRecipes = new Dictionary<string, string>();
         readonly Dictionary<string, List<OreYield>> learnedYields = new Dictionary<string, List<OreYield>>();
         readonly List<string> keyScratch = new List<string>();
@@ -78,6 +79,13 @@ namespace IngameScript
         public bool TryYields(string oreKey, out List<OreYield> outputs) =>
             yields.Get(oreKey, out outputs);
 
+        // Items one queued unit makes. A PB can't read it, so a blueprint making several carries it in its recipe.
+        public double MadeBy(string itemKey)
+        {
+            double n;
+            return madePerUnit.Get(itemKey, out n) ? n : 1;
+        }
+
         public bool IsBlueprintKnown(string blueprint) => itemOf.ContainsKey(blueprint);
 
         public void Learn(string itemKey, string blueprint)
@@ -104,9 +112,13 @@ namespace IngameScript
         {
             if (!ValidKey(itemKey) || string.IsNullOrWhiteSpace(blueprint)) return false;
             blueprint = blueprint.Trim();
-            if (blueprint.IndexOf('/') >= 0) return false;
+            var parts = blueprint.Split(':');
+            var made = 1.0;
+            if (blueprint.IndexOf('/') >= 0 || parts[0] == "" || parts.Length > 2
+                || parts.Length > 1 && (!double.TryParse(parts[1], out made) || !(made > 0))) return false;
             ForgetReverse(itemKey);
-            Remember(itemKey, blueprint);
+            Remember(itemKey, parts[0]);
+            madePerUnit[itemKey] = made;
             learnedRecipes[itemKey] = blueprint;
             return true;
         }
@@ -137,6 +149,10 @@ namespace IngameScript
         {
             blueprintOf.Empty();
             itemOf.Empty();
+            madePerUnit.Empty();
+            // Learning watches only the Main, which can't make these. Loaded before the learned recipes are emptied, so
+            // it never reaches Custom Data.
+            LoadRecipe("Ore/CaisiriumCrystals", "CaisiriumRawCrystal:10");
             yields.Empty();
             learnedRecipes.Empty();
             learnedYields.Empty();

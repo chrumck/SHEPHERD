@@ -28,6 +28,7 @@ namespace IngameScript
         public int Construct;
         public bool CatchAll;
         public AssemblerMark Mark;
+        public double? Fill;
 
         public bool IsReserve => ReservePool != null;
         public bool Docked => Construct > 0;
@@ -37,8 +38,9 @@ namespace IngameScript
 
     // EvictForeign drains only what the block's own constraint rejects. KeepAll drains nothing (an unconfigured
     // reserve, so tagging it never empties it). KeepQuota drains a quota item's over-target excess and every non-quota
-    // item. ToDemand drains a stack only into a demand target (a machine feed or a reserve deficit).
-    public enum DrainMode { All, EvictForeign, KeepAll, KeepQuota, ToDemand }
+    // item. FeedQuota is KeepQuota whose fuel also goes to the reactors and gas generators, below its target too.
+    // ToDemand drains a stack only into a demand target (a machine feed or a reserve deficit).
+    public enum DrainMode { All, EvictForeign, KeepAll, KeepQuota, FeedQuota, ToDemand }
 
     public static class Roles
     {
@@ -176,7 +178,11 @@ namespace IngameScript
 
         // Survival kits have no cooperative mode and ignore the switch. Known by model rather than by setting it and
         // reading it back: every set is network-replicated, and one the game ignores would be retried on every build.
-        public bool CanCooperate => !Model.Contains("SurvivalKit");
+        public bool HasSwitch => !Model.Contains("SurvivalKit");
+        bool? cooperates;
+        // A specialised assembler (food, crystals, Prototech) shares no blueprint with a Main, so it could never help
+        // one; that it can't build a steel plate tells it apart without a list of models. Asked once per scan.
+        public bool CanCooperate => (bool)(cooperates ?? (cooperates = HasSwitch && CanUse("SteelPlate")));
         public bool Cooperative => Assembler.CooperativeMode;
         public void SetCooperative(bool on, bool dry)
         {

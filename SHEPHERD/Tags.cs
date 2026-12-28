@@ -21,6 +21,7 @@ namespace IngameScript
         public bool IsReserve;
         public string ReservePool;
         public int Priority;
+        public double? Fill; // a fed machine's own fill target, %
         public int StatusScreen;
         public int DebugScreen;
         public int LogScreen;
@@ -48,6 +49,7 @@ namespace IngameScript
                 if (!inner.StartsAnyCase("SHEPHERD")) continue;
 
                 // A cockpit or programmable block has several screens; a trailing .N picks one, from 0.
+                var whole = inner;
                 int screen;
                 var dot = inner.LastIndexOf('.');
                 if (dot < 0 || !int.TryParse(inner.Cut(dot + 1), out screen) || screen < 0) screen = 0;
@@ -63,6 +65,10 @@ namespace IngameScript
                 {
                     info.HasTag = info.IsDestination = true;
                     info.Screen = screen;
+                    // From the whole tag, since a fill's decimals look like a screen number. The parser takes a comma for
+                    // a thousands separator, so a decimal comma would fill ten times over.
+                    double fill;
+                    if (double.TryParse(whole.Cut(9).Replace(',', '.').TrimEnd('%', ' '), out fill)) info.Fill = fill;
                     var payload = rest.Cut(1);
                     // Category tokens never contain ':', so a final ":#N" detaches cleanly; a final segment that isn't
                     // #N stays a category token.

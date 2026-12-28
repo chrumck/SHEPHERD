@@ -45,6 +45,7 @@ namespace IngameScript
         // A failed commit leaves the machine the group's emptiest, so it would refuse its siblings every stack: it sits
         // out until the next build.
         public bool Blocked;
+        public bool TakesReserve; // may be fed from a reserve's quota stock
 
         public MachineFeed(IMyInventory input, long machineId, string machineName, string feedCategory,
             double targetVolume, Func<string, bool> openFilter = null, LevelFill levelFill = null, bool makesDeuterium = false,
@@ -252,7 +253,8 @@ namespace IngameScript
             Contents = new InventorySource(tankInventory, sharedBuffer, DrainMode.All, null, null); // the return trip isn't routed by category
         }
 
-        public bool HasGas => tank.FilledRatio > 0.0;
+        // A tank that isn't working ignores RefillBottles: its gas is no use, and no gas used proves no bottle full.
+        public bool HasGas => tank.IsWorking && tank.FilledRatio > 0.0;
         // Whether gas was consumed, i.e. an empty bottle filled — the sweep cycles a stack through until a refill fills
         // nothing. RefillBottles is synchronous, so FilledRatio reflects it at once.
         public bool Refill(bool dry)
@@ -389,13 +391,16 @@ namespace IngameScript
             if (inv == null) return;
 
             // A gun pulls its own ammo, a parachute hatch its canvas and a welder its components, so draining any of
-            // them only ping-pongs the item at a transfer each way.
-            if (block is IMyUserControllableGun || block is IMyParachute || block is IMyShipWelder) return;
+            // them only ping-pongs the item at a transfer each way. WeaponCore builds many guns on conveyor sorters,
+            // which aren't guns to the game, and a plain sorter only passes items through.
+            if (block is IMyUserControllableGun || block is IMyParachute || block is IMyShipWelder || block is IMyConveyorSorter) return;
 
             // A gas tank holds bottles being refilled: a refill station, never drained by the sort.
             if (block is IMyGasTank) { if (home) result.Tanks.Push((IMyGasTank)block); return; }
 
             var role = Roles.Of(block);
+            // On a fed machine a number is its fill target, not a category to store there.
+            var stores = tag.IsDestination && (tag.Fill == null || Roles.FeedKindOf(block) == FeedKind.None);
             // A docked ship's fuel and production stay the pilot's unless a setting opts in: whatever SHEPHERD drained,
             // fed or switched would leave with the ship. Its cargo too, until an unload: its reserves still fill.
             if (!home && (role == Role.Consumer && !scope.DockedFuel || role == Role.Processor && !scope.DockedProduction
@@ -403,12 +408,13 @@ namespace IngameScript
             result.Managed.Push(new ManagedBlock
             {
                 Block = block, Role = role, Input = inv, Output = role == Role.Processor ? block.GetInventory(1) : null, ReservePool = tag.IsReserve ? pool : null, Construct = at,
-                CatchAll = tag.IsCatchAll && home && !tag.IsReserve, Mark = tag.IsMain ? AssemblerMark.Main : tag.IsCoop ? AssemblerMark.Coop : AssemblerMark.None
+                CatchAll = tag.IsCatchAll && home && !tag.IsReserve, Mark = tag.IsMain ? AssemblerMark.Main : tag.IsCoop ? AssemblerMark.Coop : AssemblerMark.None,
+                Fill = tag.Fill
             });
             if (tag.IsReserve)
                 result.Reserves.Push(new ReserveContainer
-                    { Block = block, Inventory = inv, Pool = pool, DualRole = tag.IsDestination, Docked = !home });
-            else if (tag.IsDestination && home)
+                    { Block = block, Inventory = inv, Pool = pool, DualRole = stores, Docked = !home });
+            else if (stores && home)
                 result.Destinations.Push(new Destination(block, inv, tag));
         }
     }

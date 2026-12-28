@@ -149,6 +149,7 @@ namespace SHEPHERD.Tests
             public int Construct => 0;
             public AssemblerMark Mark { get; private set; }
             public bool CanCooperate => true;
+            public bool HasSwitch => true;
             public bool Cooperative => false;
             public void SetCooperative(bool on, bool dry) { }
         }

@@ -268,6 +268,21 @@ namespace SHEPHERD.Tests
             Assert.Empty(scan.Managed);
         }
 
+        [Fact]
+        public void ANumberIsAFillOnAFedMachineAndACategoryAnywhereElse()
+        {
+            var scan = Scan.Classify(new[]
+            {
+                MachineBlock<IMyReactor>("Reactor [SHEPHERD:1.2]", Inv(), null),
+                MachineBlock<IMyGasGenerator>("Gen [SHEPHERD-RESERVE] [SHEPHERD:3]", Inv(), null),
+                Block("Box [SHEPHERD:7]", true)
+            }, HomeScope);
+            Assert.Equal(1.2, scan.Managed[0].Fill);
+            Assert.Equal(3.0, scan.Managed[1].Fill);
+            Assert.False(scan.Reserves[0].DualRole);   // the reserve drops no container tag
+            Assert.Equal(new[] { "7" }, new List<string>(Assert.Single(scan.Destinations).AcceptedCategories));
+        }
+
         // --- Reserve capture (Step D-a) ----------------------------------------------------------------------
 
         [Fact]
@@ -522,6 +537,16 @@ namespace SHEPHERD.Tests
         public void WeldersAreNeverManagedEvenWhenTagged()
         {
             var scan = Classify(Typed<IMyShipWelder>("Welder [SHEPHERD:Components]"), Block("Cargo", true));
+            Assert.Single(scan.Managed);
+            Assert.Equal("Cargo", scan.Managed[0].Block.CustomName);
+            Assert.Empty(scan.Destinations);
+        }
+
+        // WeaponCore guns built on conveyor sorters pull their own ammo like any gun.
+        [Fact]
+        public void ConveyorSortersAreNeverManagedEvenWhenTagged()
+        {
+            var scan = Classify(Typed<IMyConveyorSorter>("PDC [SHEPHERD:Ammo]"), Block("Cargo", true));
             Assert.Single(scan.Managed);
             Assert.Equal("Cargo", scan.Managed[0].Block.CustomName);
             Assert.Empty(scan.Destinations);

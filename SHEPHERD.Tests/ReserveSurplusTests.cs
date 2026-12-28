@@ -57,6 +57,7 @@ namespace SHEPHERD.Tests
         {
             var tank = new Mock<IMyGasTank>();
             tank.SetupGet(t => t.FilledRatio).Returns(0.5);
+            tank.SetupGet(t => t.IsWorking).Returns(true);
             return new RefillStation(tank.Object, Holding(BottleType, 0).Object, new List<MyInventoryItem>());
         }
 
@@ -97,6 +98,41 @@ namespace SHEPHERD.Tests
             var src = ReserveHolding(Pool("B", Plate, "100M", 140), 140);
             var fullPool = new ReserveIntake(Holding(PlateType, 100).Object, Pool("A", Plate, "100", 100), "A");
             Assert.False(src.CanPlaceAt(0, fullPool));
+        }
+
+        // An assembler takes a fraction of a component under the world's assembler efficiency, and its leftover goes back
+        // to storage: a stack no whole-unit move can take.
+        [Theory]
+        [InlineData(0.333333, false)]
+        [InlineData(1.333333, true)]
+        public void AShortPoolTakesOnlyAStackHoldingAWholeUnit(double amount, bool taken)
+        {
+            ItemDefinitions.Register(PlateType);
+            var src = new InventorySource(Holding(PlateType, amount).Object, new List<MyInventoryItem>(), DrainMode.All, null, null);
+            src.Refresh();
+            Assert.Equal(taken, src.CanPlaceAt(0, new ReserveIntake(Holding(PlateType, 0).Object, Pool("A", Plate, "100", 60), "A")));
+            Assert.True(src.CanPlaceAt(0, Storage()));   // a container without a quota takes the stack as it is
+        }
+
+        [Theory]
+        [InlineData(0.333333, false)]
+        [InlineData(1.333333, true)]
+        public void ASurplusLeavesOnlyFromAStackHoldingAWholeUnit(double amount, bool leaves)
+        {
+            ItemDefinitions.Register(PlateType);
+            Assert.Equal(leaves, ReserveHolding(Pool("B", Plate, "100", 140), amount).ShouldDrain(0));
+        }
+
+        [Fact]
+        public void APlannedMoveOfNothingIsNoFaultOfTheRoute()
+        {
+            ItemDefinitions.Register(PlateType);
+            var inv = Holding(PlateType, 0.333333);
+            var src = new InventorySource(inv.Object, new List<MyInventoryItem>(), DrainMode.All, null, null);
+            src.Refresh();
+            src.Prepare(0, new ReserveIntake(Holding(PlateType, 0).Object, Pool("A", Plate, "100", 60), "A"));
+            Assert.Equal(CommitResult.TargetFull, src.Commit(false));
+            inv.Verify(i => i.TransferItemTo(It.IsAny<IMyInventory>(), It.IsAny<MyInventoryItem>(), It.IsAny<MyFixedPoint?>()), Times.Never());
         }
 
         [Theory]

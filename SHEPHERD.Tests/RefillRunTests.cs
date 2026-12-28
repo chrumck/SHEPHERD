@@ -71,6 +71,29 @@ namespace SHEPHERD.Tests
             Assert.True(tank.AutoRefillBottles);
         }
 
+        // Two bottles make one round trip each, four transfers, however many sweeps follow.
+        [Fact]
+        public void FullBottlesAreNotMovedAgainByLaterSweeps()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nbottleSweepMinutes=0.2\n");
+            h.AddBottleRoundTrip(new MyInventoryItem(BottleType, 1, 1), new MyInventoryItem(BottleType, 2, 1));
+            var sweeps = 0;
+            h.TickUntil(() => h.Refills > 0);
+            for (var i = 0; i < 40000; i++) h.Tick();
+            sweeps = h.Refills - 2;     // each sweep also refills its tank once before draining it
+            Assert.InRange(sweeps, 3, 1000);
+            Assert.Equal(4, h.EngineWrites - h.Refills);
+        }
+
+        [Fact]
+        public void ATankThatIsNotWorkingGetsNoBottles()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "") { TanksWork = false };
+            h.AddBottleRoundTrip(new MyInventoryItem(BottleType, 1, 1));
+            h.Tick(3000);
+            Assert.Equal(0, h.EngineWrites);
+        }
+
         [Fact]
         public void RefillRunsHaveTheirOwnProfilerRow()
         {

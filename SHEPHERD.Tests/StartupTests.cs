@@ -243,11 +243,57 @@ namespace SHEPHERD.Tests
             Assert.Equal(0, h.EngineWrites);
         }
 
+        // The game spends ~20 ms on the first bottle moved after a server start, whenever that comes, so the first real
+        // sweep must land inside the limiter's startup allowance, not behind a first sort pass that can outlast it.
         [Fact]
-        public void TheSweepFollowsTheSort()
+        public void TheFirstRealSweepRunsAheadOfTheFirstSort()
         {
-            // The dry cycle has run the sweep's code, so a start's real sweep needs no place ahead of a long first sort.
-            Assert.False(RefillLoggedBeforeTheLapEnded(""));
+            Assert.True(RefillLoggedBeforeTheLapEnded(""));
+        }
+
+        // A server restart freezes the grid seconds into its start; the limiter checks nothing for a short while after
+        // the login resumes it.
+        [Theory]
+        [InlineData(2)]
+        [InlineData(3)]
+        public void AStartCutShortByAFreezeSweepsRightAfterTheResume(int ticksBeforeTheFreeze)
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            h.AddTank("Tank", true);
+            h.Instructions = 20000;
+            h.Tick(ticksBeforeTheFreeze);
+            Assert.Equal(0, h.Refills);
+            h.Pause(600.0);
+            h.Tick();
+            var resumed = h.GameSeconds;
+            h.TickUntil(() => h.Refills > 0);
+            Assert.InRange(h.GameSeconds - resumed, 0.0, 15.0);
+        }
+
+        // With room, the warm-up's last run would go straight on into the sweep.
+        [Fact]
+        public void AnOutrankedPbSweepsNothingWhenItHasWarmedUp()
+        {
+            TicksToWarm(1);
+            var station = ProgramHarness.Grid("Base", true, true);
+            var h = new ProgramHarness(station, "Backup PB", "");
+            h.Instructions = 0;
+            h.AddTank("Tank", true);
+            h.AddPeer("Base PB", station, IngameScript.PeerElection.Rank(1, true, true), 2002);
+            h.Tick(1500);
+            Assert.Equal(0, h.EngineWrites);
+        }
+
+        [Fact]
+        public void TheCycleAfterTheFirstSweepRunsAsEagerlyAsTheStart()
+        {
+            var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "");
+            h.AddTank("Tank", true);
+            h.TickUntil(() => h.Program.Cycles == 1);
+            Assert.True(h.Refills > 0);
+            h.Tick(2);
+            Assert.Equal(1, h.Program.Cycles);
+            Assert.True((h.Frequency & UpdateFrequency.Update1) != 0, h.Frequency.ToString());
         }
 
         [Fact]
@@ -272,9 +318,10 @@ namespace SHEPHERD.Tests
             Assert.Equal(before, h.Frequency);
         }
 
-        // A login resumes a frozen grid with its sweep long overdue, and the minute after it stretches engine calls.
+        // v1.0.67 made the sweep wait a full interval after a gap, which only moved a start's slow first bottle move out
+        // of the limiter's allowance.
         [Fact]
-        public void AGapRestartsTheBottleSweepInterval()
+        public void AGapDoesNotHoldBackAnOverdueSweep()
         {
             var h = new ProgramHarness(ProgramHarness.Grid("Base", true, true), "Base PB", "[Settings]\nbottleSweepMinutes=1\n");
             h.AddTank("Tank", true);
@@ -285,7 +332,7 @@ namespace SHEPHERD.Tests
             var refills = h.Refills;
             var resumed = h.GameSeconds;
             h.TickUntil(() => h.Refills > refills);
-            Assert.InRange(h.GameSeconds - resumed, 59.0, 130.0);
+            Assert.InRange(h.GameSeconds - resumed, 0.0, 30.0);
         }
 
         // A frozen grid waits at the rate its start left, Update1, so a booked gap swamped the rate shares.

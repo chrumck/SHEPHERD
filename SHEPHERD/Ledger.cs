@@ -43,7 +43,7 @@ namespace IngameScript
             }
         }
 
-        public double AssemblyDeficit(string key) => IsType(key, "Ingot") || IsType(key, "Ore") ? 0 : Deficit(Of(key));
+        public double AssemblyDeficit(string key) => IsType(key, "Ingot") ? 0 : Deficit(Of(key));
 
         public double RefineDeficit(string key) => IsType(key, "Ingot") ? Deficit(Of(key)) : 0;
 
@@ -268,8 +268,9 @@ namespace IngameScript
             {
                 queueAmount += entry.Amount;
                 var key = facts.ItemOf(entry.Blueprint);
-                if (outgoing) ledger.At(key).Outgoing += entry.Amount;
-                else if (assembler.IsOperational) ledger.At(key).Incoming += entry.Amount;
+                var items = entry.Amount * facts.MadeBy(key);
+                if (outgoing) ledger.At(key).Outgoing += items;
+                else if (assembler.IsOperational) ledger.At(key).Incoming += items;
             }
             Snapshots.Push(new AssemblerSnapshot { State = assembler, QueueEmpty = queueScratch.Count == 0, QueueAmount = queueAmount, Speed = assembler.Speed });
         }

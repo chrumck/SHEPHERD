@@ -56,6 +56,9 @@ jobs off, so another program can take those jobs over:
 | `dockedProduction` | false | | Also feed and queue on refineries and assemblers of docked grids. |
 | `autoUnloadShip` | false | | Unload docked ships' cargo whenever they are docked. **false: a ship's cargo is unloaded only by the `unloadShip` command** (A6), once. |
 
+A machine tagged `[SHEPHERD:N]` (A4) takes N in place of its kind's fill %, in both directions: at `gasGenFillPct=0` a
+generator tagged `[SHEPHERD:5]` is still fed, and one tagged `[SHEPHERD:0]` never is.
+
 With a fill % above 0, SHEPHERD turns off the conveyor auto-pull of each such machine on its own grid, so its fill
 amount holds. With `bottleSweepMinutes` above 0, it turns off **Auto-Refill** on each gas tank it refills bottles in,
 and never turns it back on.
@@ -115,6 +118,7 @@ A tag ends at the first `]`.
 |---|---|---|
 | `[SHEPHERD:Cat1,Cat2]` | a destination for those categories | a stock screen |
 | `[SHEPHERD:*]` | a catch-all destination | a stock screen |
+| `[SHEPHERD:N]`, N a number 0–100 with decimals, e.g. `[SHEPHERD:1.2]` | on a reactor, gas generator or refinery: its own fill %, over the `[Settings]` one (A2), and no destination; on any other block N is a category like any token | a stock screen |
 | `…:#N` at the end, e.g. `[SHEPHERD:Ores:#5]` | priority: higher fills first; default 0, negatives allowed | |
 | `[SHEPHERD-RESERVE]`, `[SHEPHERD-RESERVE:Name]` | a reserve container, default or named pool | that pool's levels screen |
 | `[SHEPHERD-Main]`, `[SHEPHERD-Coop]` | the assembler SHEPHERD crafts on, and its cooperators | |
@@ -131,13 +135,16 @@ A tag ends at the first `]`.
    number above 0.
 2. **Reach:** SHEPHERD manages its own construct and every construct joined to it over connected connectors, except
    past a connector tagged `[SHEPHERD-Split]` (either end of the pair).
-3. **Never managed:** weapons, parachute hatches and welders (they pull their own ammo, canvas and components), and
-   blocks tagged `[SHEPHERD-Off]`. Gas tanks are used only to refill bottles.
-4. **Docked grids:** their `[SHEPHERD-RESERVE…]` pools are filled and their `[SHEPHERD:…]` tags are ignored. A
+3. **Never managed:** weapons, parachute hatches and welders (they pull their own ammo, canvas and components),
+   conveyor sorters (WeaponCore builds many guns on them), and blocks tagged `[SHEPHERD-Off]`. Gas tanks are used
+   only to refill bottles.
+4. **Docked grids:** their `[SHEPHERD-RESERVE…]` pools are filled and their `[SHEPHERD:…]` tags are ignored, but for a
+   machine's `[SHEPHERD:N]`, which holds where the machine is fed. A
    docked station's (static grid's) cargo is unloaded home; a ship's only after `unloadShip` (A6) or with
    `autoUnloadShip` (A2). Their machines follow `dockedFuel` and `dockedProduction` (A2).
 5. **Assemblers:** SHEPHERD queues only on `[SHEPHERD-Main]` (one per construct) and `[SHEPHERD-Coop]` assemblers,
-   never on an untagged one. On its own construct it sets each tagged assembler's cooperative switch to match.
+   never on an untagged one. A `[SHEPHERD-Coop]` that can't help a Main (a survival kit, or an assembler that can't
+   build a steel plate) gets orders of its own. On its own construct it sets each tagged assembler's cooperative switch to match.
 
 ---
 
@@ -160,9 +167,12 @@ tag). One line per item:
       another pool's shortfall of the item. `L` pulls up to that many and removes any above, like a plain amount.
    2. `A` lets SHEPHERD **produce** toward the amount: craft it, or for an ingot, refine it. With `A`, a plain amount
       also disassembles surplus above it, and `L` disassembles surplus but never crafts. `M` with `A` crafts but never
-      disassembles. `A` does nothing on ore, nor with `L` on an ingot (ingots are never disassembled); both show a
-      standing state.
+      disassembles. `A` does nothing on ore, unless SHEPHERD knows a recipe by which an assembler makes it (built in for
+      `Ore/CaisiriumCrystals`), nor with `L` on an ingot (ingots are never disassembled); both show a standing state.
    3. `All` gathers every unit of the item into the pool.
+   4. With `feedConsumersFromReserve=true` in `[Settings]` (default `false`), reactors and O2/H2 generators are also fed
+      from the quota stock of the base's own reserve containers, whatever the mode, so a pool can stand below its amount
+      until it is refilled.
 3. **`docked=true`** is a pool setting, not an item: the pool lives on a docked ship.
 4. **Quotas add up across pools.** For each item that any pool's line marks `A`, production aims at the sum of every
    pool's plain and `M` amounts, with or without `A`, keeping at most the sum of the `A` amounts queued at a time.
@@ -269,7 +279,9 @@ Several SHEPHERD PBs within each other's reach elect one leader; the rest stand 
    redraws about once a second, slower under lag. While SHEPHERD holds back (a sim dip or park, a back-off after a
    slow run, a stand-down) a turn takes about 5 s instead (since v1.0.55). It skips the redraw on a run that does a
    transfer or another heavy call, and during a spike hold (up to ~10 s). At its slowest wake rate a run comes every ~1.7 s, so a full turn
-   then takes about 1.7 s × the number of screens.
+   then takes about 1.7 s × the number of turns: three for status, `-DEBUG` and `-LOG`, whether or not those screens
+   exist, one per levels screen (from v1.0.76 one per reserve tag; docked ships' included) and one per stock-screen
+   block. `[SHEPHERD-LIGHT]` screens take none: they are painted with the status panel.
 2. After a start (a compile, a server restart, or the grid loading at its owner's login), the first runs are slow and
    spike holds are common. Until every screen has drawn once, a run with time to spare draws several. Until the first
    cycle completes — under a minute — the panel can go 10 s or more without a redraw.

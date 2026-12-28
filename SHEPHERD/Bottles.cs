@@ -5,7 +5,7 @@ namespace IngameScript
     // A gas tank as a momentary refill station: bottles are lifted in through Intake and returned out of Contents.
     public interface IBottleTank
     {
-        bool HasGas { get; }
+        bool HasGas { get; }    // gas a refill can use now
         // Whether gas was consumed: the sweep cycles a stack through the tank until none is, so a stack bigger than
         // the tank's inventory still fills in one sweep.
         bool Refill(bool dry);
@@ -13,11 +13,12 @@ namespace IngameScript
         ISortSource Contents { get; }
     }
 
-    // A PB can't read a bottle's gas level, so the sweep never tells full from empty: IMyGasTank.RefillBottles()
-    // fills every bottle in a tank instantly and idempotently. Each storage stack (walked high-index-first) is lifted
-    // into a tank as far as volume allows, refilled and returned, again until a refill consumes no gas — so the
-    // tank's stored gas bounds the sweep, not its volume. Returned bottles append above the downward cursor and are
-    // never re-lifted. Drain then empties bottles a user left in a tank. One transfer per tick, find/commit split.
+    // A PB can't read a bottle's gas level; a refill that uses no gas is the only proof that a bottle is full.
+    // IMyGasTank.RefillBottles() fills every bottle in a tank instantly and idempotently. Each storage stack (walked
+    // high-index-first) not yet proven full is lifted into a tank as far as volume allows, refilled and returned, again
+    // until a refill consumes no gas — so the tank's stored gas bounds the sweep, not its volume. Returned bottles
+    // append above the downward cursor and are never re-lifted. Drain then empties bottles a user left in a tank. One
+    // transfer per tick, find/commit split.
     public class BottleJob : CapYield, IStepJob
     {
         // Must differ from -1 (walked past index 0, advance): a returned bottle re-grows the source, so resetting a
@@ -35,7 +36,14 @@ namespace IngameScript
         int resumeIndex = Unset;   // not advanced on a lift: the return loops or advances it
         IBottleTank activeTank;
         ISortSource activeSource;
-        bool refillConsumed;
+        bool lifted, refillConsumed, provenFull;
+        long liftedStack;
+
+        // Stacks proven full, left alone from then on: each needless round trip is two conveyor calls that can stall
+        // the run. Only a character's own inventory drains a bottle, the game merges only stacks at the same gas
+        // level, and a stack that moves gets a new id, so a proven stack stays full. Shared from sweep to sweep.
+        public HashSet<long> FullStacks = new HashSet<long>();
+        readonly HashSet<long> stillFull = new HashSet<long>();
 
         int drainTank;
         int drainSource;
@@ -72,7 +80,15 @@ namespace IngameScript
             if (commitPending)
             {
                 commitPending = false;
+                // A return adds its bottles as a new top stack, or merges them into one at the same level that gets a
+                // trip of its own. Both reads share the transfer's run, so a stack put in meanwhile is never taken for
+                // the returned one.
+                var proving = committingReturn && provenFull;
+                provenFull = false;
+                var top = proving ? TopStack() : 0;
                 var moved = pendingSource.Commit(Dry) == CommitResult.Moved;
+                if (proving && moved && TopStack() != top) stillFull.Push(TopStack());
+                lifted = moved && !committingReturn;
                 if (committingReturn && !moved)
                 {
                     RecordStranded(pendingReturnTank);
@@ -87,8 +103,12 @@ namespace IngameScript
                 {
                     phase = Phase.Return;
                     // An earlier lift this sweep may have spent the gas Scan saw.
-                    if (activeTank.HasGas) { refillConsumed = activeTank.Refill(Dry); return StepResult.Refilled; }
-                    refillConsumed = false;
+                    var gas = activeTank.HasGas;
+                    refillConsumed = gas && activeTank.Refill(Dry);
+                    provenFull = gas && lifted && !refillConsumed;
+                    // What the tank had no room for stayed behind under the lifted stack's id, at the same level.
+                    if (provenFull) stillFull.Push(liftedStack);
+                    if (gas) return StepResult.Refilled;
                     continue;
                 }
                 if (phase == Phase.Return)
@@ -97,6 +117,7 @@ namespace IngameScript
                     if (!refillConsumed) resumeIndex--;
                     // No accept pre-check: the source just vacated these bottles, so it has room and is reachable.
                     if (PrepareReturn(activeTank, activeSource)) return StepResult.Found;
+                    provenFull = false;
                     continue;
                 }
                 if (phase == Phase.Scan)
@@ -116,6 +137,9 @@ namespace IngameScript
                         if (!SendDry()) return StepResult.Scanned;
                         StrandedTanks.Empty();
                     }
+                    // Only what this sweep saw or proved, so stacks long gone don't pile up.
+                    FullStacks.Empty();
+                    foreach (var id in stillFull) FullStacks.Push(id);
                     done = true;
                     return StepResult.Done;
                 }
@@ -141,13 +165,15 @@ namespace IngameScript
                     var i = resumeIndex; examined++;
                     // A bottle no tank takes is offered to every tank, so each offer draws the budget.
                     if (Category.IsBottle(src.KeyAt(i)))
-                    foreach (var t in tanks)
+                    if (FullStacks.Contains(src.IdAt(i))) stillFull.Push(src.IdAt(i));
+                    else foreach (var t in tanks)
                     {
                         examined++;
                         if (t == null || !src.CanPlaceAt(i, t.Intake)) continue;
                         Pend(src, i, t.Intake, null);
                         activeTank = t;
                         activeSource = src;
+                        liftedStack = src.IdAt(i);
                         phase = Phase.Refill;
                         return StepResult.Found;   // resumeIndex stays on this stack for Decide
                     }
@@ -238,10 +264,18 @@ namespace IngameScript
                     t.Refill(true);
                     if (PrepareReturn(t, src)) pendingSource.Commit(true);
                     commitPending = false;
+                    activeSource = src;
+                    stillFull.Push(TopStack());
                     break;
                 }
             }
             return true;
+        }
+
+        long TopStack()
+        {
+            activeSource.Refresh();
+            return activeSource.Count > 0 ? activeSource.IdAt(activeSource.Count - 1) : 0;
         }
 
         void NextDrainTank() { drainTank++; drainRefilled = false; drainSource = 0; }

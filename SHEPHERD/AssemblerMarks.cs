@@ -6,7 +6,7 @@ namespace IngameScript
     // None = untagged: SHEPHERD never queues on it.
     public enum AssemblerMark { None, Main, Coop }
 
-    // Construct: 0 = home, >0 = docked. CanCooperate = the model has the game's cooperative switch. IsReceiver is
+    // Construct: 0 = home, >0 = docked. HasSwitch = the model has the game's cooperative switch; CanCooperate = it can help a Main too. IsReceiver is
     // the mark check's verdict: whether SHEPHERD may queue on it.
     public interface IMarkedAssembler
     {
@@ -16,6 +16,7 @@ namespace IngameScript
         string Name { get; }
         int Construct { get; }
         AssemblerMark Mark { get; }
+        bool HasSwitch { get; }
         bool CanCooperate { get; }
         bool Cooperative { get; }
         void SetCooperative(bool on, bool dry);
@@ -23,6 +24,7 @@ namespace IngameScript
 
     // A construct with several Mains, or Coops without a Main, is the player's to fix, so it gets no new work until
     // then. A Coop whose model can't cooperate would sit idle, so it takes orders like a Main without counting as one.
+    // Its switch still goes on: with it off, the other Coops would try to take work from its queue and lose their turn.
     // The switch is written only at home: a docked block's settings leave with its pilot, so a docked mismatch is
     // reported and holds the construct. The disassembling Coop's switch is the craft planner's: off while it drains.
     public class MarkCheck
@@ -56,7 +58,7 @@ namespace IngameScript
                 var main = a.Mark == AssemblerMark.Main;
                 if (main) mains[c]++;
                 else if (a.Mark == AssemblerMark.Coop && a.CanCooperate) coops[c]++;
-                if (c > 0 && Mismatched(a))
+                if (c > 0 && (main || a.CanCooperate) && Mismatched(a))
                 {
                     mismatches[c]++;
                     Problems.Push(a.Name + ": cooperative switch doesn't match " + (main ? "Main" : "Coop"));
@@ -77,7 +79,7 @@ namespace IngameScript
         }
 
         static bool Mismatched(IMarkedAssembler a) =>
-            a.CanCooperate && (a.Mark == AssemblerMark.Main ? a.Cooperative : a.Mark == AssemblerMark.Coop && !a.Cooperative);
+            a.Mark != AssemblerMark.None && a.Cooperative != (a.Mark == AssemblerMark.Coop) && a.HasSwitch;
 
         string Names<T>(List<T> assemblers, int construct, AssemblerMark mark, string head) where T : IMarkedAssembler
         {

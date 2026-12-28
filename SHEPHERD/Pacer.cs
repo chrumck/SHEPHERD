@@ -15,9 +15,10 @@ namespace IngameScript
     //     self-paces and two heavies never land on consecutive ticks;
     //   * a three-stage sim park — the limiter charges each run ÷ sim with no server-side deferral, so under lag the
     //     one lever is fewer runs. Dips count within a sliding window, since a lone dip can be noise: the first is
-    //     only noted, the second holds heavies and slows the cadence, the third parks. Resuming needs the sim
-    //     AVERAGE over a higher bar, so one good sample never resumes, and a calm stretch with no dip, since lag comes
-    //     in waves. Under real lag every window is a dip, so a park lands in about three windows;
+    //     only noted, the second holds heavies and slows the cadence, and a whole slow second after that parks.
+    //     Resuming needs the sim AVERAGE over a higher bar, so one good sample never resumes, and a calm stretch with
+    //     no dip, since lag comes in waves. Under real lag every window is a dip, so a park lands in little over a
+    //     second, with heavies held from the second window on;
     //   * a back-off on a breach while working — a run charged over the peak bar (ours or an external stall; the
     //     sandbox can't tell, nor see GC) opens a short de-cluster window, and a second breach inside it parks.
     //     Sub-breach runs are never offenses and are left alone. Its sim bar can confine it to lag; at 1 it is armed
@@ -66,7 +67,9 @@ namespace IngameScript
         // Sliding: each dip refreshes it, and its expiry forgets all counted dips.
         const double SimWaryWindowSec = 5;
         public const int WaryDips = 2;       // dips within the window before heavies are held and the cadence slows
-        public const int ParkDips = 3;       // dips within the window before the full park
+        // The span the limiter's own sim covers. A parked script wakes less than once a second, too rarely to see a
+        // short hitch, so a park that hitches could start would end on time and start again moments after each resume.
+        const double SimParkWindowSec = 1;
         // Destiny punishes 3 runs over 10 ms within 10 s at any sim, from the first runs after a grid loads. Both
         // defaults keep a margin under that rule; the bar sits well above any steady-state run.
         public const double DefaultSpikeMs = 8;
@@ -92,6 +95,8 @@ namespace IngameScript
         int simDipCount;
         double windowGame;      // game time toward the next sim sample
         double windowWall;      // wall time over the same ticks
+        double waryGame;        // the same pair over the samples taken while wary, toward a slow second
+        double waryWall;
         bool windowSpiked;      // one of our own spikes ran inside the current window
         // The resume signal is a ratio of two EWMAs, game and wall smoothed separately: a mean of per-sample ratios
         // is biased, since quantization noise in a wall interval near the timer resolution cancels in a summed
@@ -197,21 +202,29 @@ namespace IngameScript
                 {
                     if (++simDipCount == WaryDips && !simParked) Waries++;
                     simWarySec = SimWaryWindowSec;
-                    if (simParked || simDipCount >= ParkDips)
+                    if (simParked) simCalmSec = ParkHoldSec;
+                }
+                if (!SimWary) waryGame = waryWall = 0;
+                else
+                {
+                    waryGame += game;
+                    if ((waryWall += wall) >= SimParkWindowSec)
                     {
-                        // Seed the averages at the dip: the pre-dip history would resume us at once, and recovery
-                        // must be shown from the dip onward.
-                        if (!simParked)
+                        var slowSecond = waryGame / waryWall;
+                        waryGame = waryWall = 0;
+                        if (slowSecond < ParkSim)
                         {
-                            simGameAvg = simEstimate;
+                            // Seed the averages at the slow second: the history before it would resume us at once, and
+                            // recovery must be shown from there onward.
+                            simGameAvg = slowSecond;
                             simWallAvg = 1;
                             parkDoublings = unparkedSec >= ParkMemorySec ? 0 : parkDoublings < MaxParkDoublings ? parkDoublings + 1 : MaxParkDoublings;
+                            simParked = true;
+                            simCalmSec = ParkHoldSec;
                         }
-                        simParked = true;
-                        simCalmSec = ParkHoldSec;
                     }
                 }
-                else if (simParked && SimAvg > ResumeSim && simCalmSec <= 0)
+                if (simParked && SimAvg > ResumeSim && simCalmSec <= 0)
                 {
                     simParked = false;
                     unparkedSec = 0;

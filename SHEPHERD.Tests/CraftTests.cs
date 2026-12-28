@@ -28,6 +28,7 @@ namespace SHEPHERD.Tests
             public bool IsReceiver { get; set; } = true;
             public AssemblerMark Mark { get; set; } = AssemblerMark.Main;
             public bool CanCooperate { get; set; } = true;
+            public bool HasSwitch => true;
             public bool Cooperative { get; set; }
             public void SetCooperative(bool on, bool dry)
             {
@@ -152,8 +153,8 @@ namespace SHEPHERD.Tests
                     Snapshots[i] = SnapshotOf(a);
                     foreach (var e in a.Queue)
                         if (Facts.ItemOf(e.Blueprint) != key) continue;
-                        else if (a.IsDisassembling) Ledger.AddOutgoing(key, e.Amount);
-                        else if (a.IsOperational) Ledger.AddIncoming(key, e.Amount);
+                        else if (a.IsDisassembling) Ledger.AddOutgoing(key, e.Amount * Facts.MadeBy(key));
+                        else if (a.IsOperational) Ledger.AddIncoming(key, e.Amount * Facts.MadeBy(key));
                 }
                 return this;
             }
@@ -185,6 +186,83 @@ namespace SHEPHERD.Tests
             Assert.Empty(a.Mutations);
             Assert.Equal(7, a.DryCalls);
             Assert.Equal(5, a.Queue[0].Amount);
+        }
+
+        const string Crystals = "Ore/CaisiriumCrystals";
+        const string CrystalBp = "CaisiriumRawCrystal";
+
+        static Assembler Crystalizer(long id) =>
+            new Assembler(id) { Mark = AssemblerMark.Coop, CanCooperate = false }.Usable(CrystalBp);
+
+        [Theory]
+        [InlineData(24000, 2400)]
+        [InlineData(24001, 2401)]       // a part unit rounds up, or the last few would never be made
+        [InlineData(3, 1)]
+        public void CrystalsAreQueuedOnTheirOwnAssemblerInUnits(int target, int units)
+        {
+            var main = new Assembler(1).Usable(PlateBp);
+            var crystalizer = Crystalizer(2);
+            var rig = new Rig().Quota(Crystals, target + "A").Snapshot(main).Snapshot(crystalizer);
+            rig.Plan();
+            var action = Assert.Single(rig.Planner.Actions);
+            Assert.Same(crystalizer, action.Assembler);
+            Assert.Equal(CrystalBp, action.Blueprint);
+            Assert.Equal(units, action.Amount);
+            Assert.Equal(units * 10, rig.Planner.Items(action));
+        }
+
+        [Fact]
+        public void AQueueThatCoversTheCrystalsIsLeftAlone()
+        {
+            var crystalizer = Crystalizer(2);
+            var rig = new Rig().Quota(Crystals, "24001A").Snapshot(crystalizer);
+            rig.Plan();
+            rig.Execute();
+            for (var i = 0; i < 3; i++)
+            {
+                rig.Recount(0, Crystals).Plan();
+                Assert.Empty(rig.Planner.Actions);
+            }
+        }
+
+        [Fact]
+        public void UnneededCrystalUnitsAreTrimmedByWhatTheyMake()
+        {
+            var crystalizer = Crystalizer(2);
+            var rig = new Rig().Quota(Crystals, "1000A").Snapshot(crystalizer);
+            rig.Plan();
+            rig.Execute();
+            rig.Recount(500, Crystals).Plan();
+            rig.Recount(500, Crystals).Plan();
+            Assert.Equal(50, TrimOf(rig.Planner).Amount);
+        }
+
+        [Fact]
+        public void OreWithNoRecipeIsNeverCraftedNorLearned()
+        {
+            var rig = new Rig().Quota("Ore/Iron", "1000A").Snapshot(new Assembler(1));
+            rig.Plan();
+            Assert.Empty(rig.Planner.Actions);
+            Assert.Empty(rig.Planner.NeedBlueprint);
+            Assert.All(rig.Planner.Unassigned, u => Assert.Empty(u));
+        }
+
+        [Fact]
+        public void ARunningCrystalizerDoesNotHideThatTheMainIsOff()
+        {
+            var main = new Assembler(1) { IsOperational = false };
+            var rig = new Rig().Quota(Plate, "100A").Quota("Component/ModAlloy", "5A").Snapshot(main).Snapshot(Crystalizer(2));
+            rig.Plan();
+            Assert.Equal(new[] { Plate, "Component/ModAlloy" }, rig.Planner.Unassigned[CraftPlanner.MainOff]);
+            Assert.Empty(rig.Planner.NeedBlueprint);
+        }
+
+        [Fact]
+        public void CrystalsWithNoTaggedCrystalizerSaySo()
+        {
+            var rig = new Rig().Quota(Crystals, "100A").Snapshot(new Assembler(1).Usable(PlateBp));
+            rig.Plan();
+            Assert.Equal(new[] { Crystals }, rig.Planner.Unassigned[CraftPlanner.NoAssembler]);
         }
 
         [Fact]
